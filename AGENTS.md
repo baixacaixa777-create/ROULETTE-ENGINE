@@ -42,7 +42,7 @@ ROULETTE-ENGINE é uma plataforma de monitoramento estatístico da Immersive Rou
 - A resposta contém `winners`; o contrato do coletor seleciona exclusivamente campos da rodada definidos na migration.
 - Supabase CLI foi executada via `npx` no Ubuntu WSL; o projeto `axlvtntjjsciqgtfitcv` foi vinculado e a migration `202612060001` foi aplicada ao ambiente Supabase production. `migration list --remote` confirmou a versão aplicada.
 - O responsável configurou uma chave `sb_secret` como variável privada no Render; o valor não foi compartilhado nem acessado. O código suporta `sb_secret` pelo cabeçalho `apikey` e a chave legada `service_role` via `apikey` e Bearer.
-- A primeira ativação encontrou `type: "None"` em resultados zero; o parser rejeitou o evento antes de qualquer chamada ao repositório. O responsável desligou o coletor; `COLLECTOR_ENABLED=false` permanece aplicado enquanto a correção é publicada.
+- A primeira ativação encontrou `type: "None"` em resultados zero; o parser antigo rejeitou o evento antes de qualquer chamada ao repositório. O responsável desligou o coletor; a normalização foi publicada no commit `48c2125`, com `COLLECTOR_ENABLED=false` mantido durante a correção.
 - Teste real de PostgREST e persistência continuam pendentes; a tentativa com parser antigo não testou credenciais do Supabase.
 - Fixtures sintéticas são usadas somente nos testes automatizados e são identificadas como fixtures; nunca apresentá-las como rodadas reais.
 - `php tests/run.php` executado na imagem PHP 8.3 reportou 21 testes aprovados; build Docker passou.

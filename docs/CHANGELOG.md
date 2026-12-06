@@ -24,6 +24,7 @@
 - O cliente usa `sb_secret` somente via `apikey`; a chave legada `service_role` continua compatível.
 - Um evento zero da fonte usa `type: "None"` e cor `Green`; o parser converte esse label em paridade `zero` apenas para número 0. Cor/paridade são derivadas do número somente quando ausentes, e rótulos presentes continuam validados.
 - Após a correção, suíte atual: 21 testes aprovados; build Docker passou. Com coleta desligada, o parser foi aplicado diretamente à resposta atual e aceitou 20 rodadas; nenhum payload bruto foi registrado.
+- A correção do parser foi publicada no commit `48c2125`; aguarda confirmação do deploy Render antes de reativar a coleta.
 
 ## 2026-12-06 — validação 01.1
 

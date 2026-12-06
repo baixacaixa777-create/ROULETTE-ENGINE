@@ -25,7 +25,8 @@ Este roadmap registra trabalho autorizado e pendências; não autoriza iniciar e
 - [x] Commitar e enviar Etapa 02 à branch `main` (commit `640134b`)
 - [x] Confirmar no Render Dashboard que a revisão `9497315` foi implantada
 - [x] Configurar `SUPABASE_SERVICE_ROLE_KEY` privada no Render com `sb_secret` (valor não compartilhado)
-- [ ] Publicar a correção do label real `type: "None"` para resultado zero e confirmar deploy
+- [x] Publicar correção do label real `type: "None"` para resultado zero (commit `48c2125`)
+- [ ] Confirmar que o Render terminou o deploy `48c2125`, mantendo coleta desligada
 - [ ] Validar consulta/upsert PostgREST real e recuperação após reinício da aplicação com Supabase
 - [ ] Só depois de validar credencial/permissões, habilitar `COLLECTOR_ENABLED=true` e observar coleta real
 
