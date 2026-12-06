@@ -24,8 +24,11 @@ use RouletteEngine\Roulette\Statistics\PatternAnalyzer;
 use RouletteEngine\Roulette\Statistics\PerformanceTracker;
 use RouletteEngine\Roulette\Statistics\RiskEngine;
 use RouletteEngine\Roulette\Statistics\SimulationEngine;
+use RouletteEngine\Roulette\Statistics\StrategyLab;
 use RouletteEngine\Roulette\Statistics\ValidationEngine;
 use RouletteEngine\Telegram\TelegramService;
+use RouletteEngine\Telegram\TelegramFormatter;
+use RouletteEngine\Telegram\TelegramNotificationGate;
 
 require dirname(__DIR__) . '/src/bootstrap.php';
 
@@ -214,6 +217,29 @@ $test('Telegram sends a bounded descriptive report', static function (): void {
     assertTrue(str_contains($payload['text'], 'not a prediction'), 'Telegram content should remain descriptive.');
 });
 
+$test('Telegram formatter emits escaped HTML, identity, and configurable inline buttons', static function (): void {
+    $formatter = new TelegramFormatter('https://example.test/stats', 'https://example.test/method');
+    $html = $formatter->patternIdentified('<script>', 'A & B', 40);
+    assertTrue(str_contains($html, '<b>🪶 CORVO DA ROLETA | FREE</b>'), 'Professional message should use CORVO identity.');
+    assertTrue(str_contains($html, '&lt;script&gt;') && str_contains($html, 'A &amp; B'), 'Dynamic text must be escaped for Telegram HTML.');
+    assertSameValue(2, count($formatter->inlineKeyboard()['inline_keyboard'][0]), 'Configured links should appear as inline buttons.');
+
+    $transport = new QueueTransport([new HttpResponse(200, '{"ok":true}')]);
+    $service = new TelegramService(new RetryingHttpClient($transport, 1, 0), 'test-token', 'test-chat');
+    $service->publishHtml($html, $formatter->inlineKeyboard());
+    $payload = json_decode((string) $transport->calls[0]['body'], true, 512, JSON_THROW_ON_ERROR);
+    assertSameValue('HTML', $payload['parse_mode'], 'Telegram request must request HTML parsing.');
+    assertSameValue(2, count($payload['reply_markup']['inline_keyboard'][0]), 'Telegram request must include inline URL buttons.');
+});
+
+$test('Telegram notification gate suppresses duplicates and cooldown bursts', static function (): void {
+    $gate = new TelegramNotificationGate();
+    assertTrue($gate->shouldPublish('a', 90, 1000), 'First notification should be allowed.');
+    assertSameValue(false, $gate->shouldPublish('a', 90, 1200), 'Duplicate notification must be suppressed.');
+    assertSameValue(false, $gate->shouldPublish('b', 90, 1050), 'Cooldown should suppress a burst.');
+    assertTrue($gate->shouldPublish('b', 90, 1090), 'New content should be allowed after cooldown.');
+});
+
 $test('pattern analysis reports descriptive counts, transitions and streaks', static function () use ($parser): void {
     $rounds = $parser->parseRecords([
         fixtureEvent('pattern-1', 1, 'red', 'odd', '2026-01-01T00:00:00Z', '2026-01-01T00:00:01Z'),
@@ -274,6 +300,40 @@ $test('backtesting uses only prior history and simulation records every virtual 
     assertTrue(in_array(-1, array_column($simulation['records'], 'net_units'), true), 'Simulation must retain losing trials.');
     assertSameValue(1, (new PerformanceTracker())->summarize([$simulation])['run_count'], 'Virtual simulation history should be auditable.');
     assertSameValue(35, (new ColumnEngine())->analyze($rounds, 35)['sample_size'], 'Column engine should analyze configured window.');
+});
+
+$test('StrategyLab evaluates each hypothesis/mode independently with direct, G1, and random baselines', static function () use ($parser): void {
+    $events = [];
+    for ($i = 0; $i < 45; $i++) {
+        $number = match ($i % 5) {
+            0 => 0,
+            1, 2 => 1,
+            3 => 13,
+            default => 2,
+        };
+        $events[] = fixtureEvent(
+            'lab-' . $i,
+            $number,
+            $number === 0 ? 'green' : (in_array($number, [1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36], true) ? 'red' : 'black'),
+            $number === 0 ? 'zero' : (($number % 2) === 0 ? 'even' : 'odd'),
+            sprintf('2026-01-01T00:%02d:00Z', $i),
+            sprintf('2026-01-01T00:%02d:01Z', $i)
+        );
+    }
+    $rounds = $parser->parseRecords($events);
+    $lab = new StrategyLab();
+    $results = $lab->evaluate($rounds, 30, 25, 7);
+    assertSameValue(16, count($results), 'Eight hypotheses should each receive separate risk and double evaluations.');
+    assertSameValue(8, count(array_unique(array_column($results, 'strategy_id'))), 'Hypothesis metrics must not be pooled.');
+    foreach ($results as $result) {
+        assertSameValue('virtual_only', $result['mode'], 'Every evaluation must be clearly virtual.');
+        assertSameValue(15, $result['out_of_sample_rounds'], 'Only the chronological tail after training belongs to OOS.');
+        assertSameValue(25, $result['random_baseline']['runs'], 'Each evaluation should compare against randomized column choices.');
+        assertTrue(array_key_exists('losses', $result['direct']), 'Direct outcome must include all losses.');
+        assertTrue(array_key_exists('full_losses', $result['g1']), 'G1 metrics must separately track complete losses.');
+        assertTrue(array_key_exists('roi_ci95_approx', $result['g1']), 'G1 returns should include an uncertainty interval.');
+        assertTrue(str_contains($result['theoretical_comparison']['note'], 'não é previsão'), 'Theoretical comparison must not imply prediction.');
+    }
 });
 
 $test('valid payload parsing, table/status filtering, chronological order', static function () use ($parser): void {

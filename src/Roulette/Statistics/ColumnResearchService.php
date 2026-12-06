@@ -47,4 +47,58 @@ final class ColumnResearchService
         $this->simulations->append($run);
         return $run;
     }
+
+    /**
+     * Evaluates every registered hypothesis independently and persists one audit run
+     * per strategy/mode pair. Source history is loaded from Supabase in chronological order.
+     *
+     * @return list<array<string,mixed>>
+     */
+    public function evaluateStrategies(
+        string $tableId,
+        int $minimumTrainingRounds = 30,
+        int $historyLimit = 5000,
+        int $randomBaselineRuns = 500,
+        int $seed = 20261206,
+    ): array {
+        if ($historyLimit < 1 || $historyLimit > 5000) {
+            throw new \InvalidArgumentException('Strategy history limit must be between 1 and 5000.');
+        }
+
+        $history = $this->rounds->latestRounds($tableId, $historyLimit);
+        $evaluations = (new StrategyLab())->evaluate(
+            $history,
+            $minimumTrainingRounds,
+            $randomBaselineRuns,
+            $seed
+        );
+        $createdAt = (new \DateTimeImmutable('now', new \DateTimeZone('UTC')))->format(DATE_ATOM);
+
+        foreach ($evaluations as $evaluation) {
+            $this->simulations->append([
+                'simulation_id' => bin2hex(random_bytes(16)),
+                'table_id' => $tableId,
+                'created_at' => $createdAt,
+                'mode' => 'virtual_only',
+                'records' => $evaluation['records'],
+                'metrics' => [
+                    'evaluation_type' => 'strategy_lab_walk_forward',
+                    'strategy_id' => $evaluation['strategy_id'],
+                    'hypothesis' => $evaluation['hypothesis'],
+                    'mode_id' => $evaluation['mode_id'],
+                    'mode_label' => $evaluation['mode_label'],
+                    'selection_size' => $evaluation['selection_size'],
+                    'training_rounds' => $evaluation['training_rounds'],
+                    'out_of_sample_rounds' => $evaluation['out_of_sample_rounds'],
+                    'direct' => $evaluation['direct'],
+                    'g1' => $evaluation['g1'],
+                    'random_baseline' => $evaluation['random_baseline'],
+                    'theoretical_comparison' => $evaluation['theoretical_comparison'],
+                    'warning' => $evaluation['warning'],
+                ],
+            ]);
+        }
+
+        return $evaluations;
+    }
 }

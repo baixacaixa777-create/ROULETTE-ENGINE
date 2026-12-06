@@ -67,6 +67,8 @@ A migration `202612060002_add_column_no.sql` adiciona `column_no` como coluna ge
 - Backtest e simulação recebem callback de hipótese/decisão explicitamente fornecido pelo chamador; não existe algoritmo padrão que indique uma coluna para apostar. Todos os resultados de avaliação incluem perdas.
 - `202612060003_create_simulation_runs.sql` prepara armazenamento de relatórios virtuais auditáveis. Não foi aplicado ao Supabase production.
 - Relatórios Telegram são desligados por padrão. Para opt-in, configure `TELEGRAM_REPORTS_ENABLED=true`, `TELEGRAM_BOT_TOKEN` e `TELEGRAM_CHAT_ID` em ambiente privado. A mensagem contém apenas observações e frequências da amostra.
+- Formatter HTML usa a identidade CORVO DA ROLETA | FREE. Botões opcionais usam `TELEGRAM_STATISTICS_URL` e `TELEGRAM_METHODOLOGY_URL` (HTTPS); `TELEGRAM_MIN_INTERVAL_SECONDS` limita notificações (default 300s). A supressão de duplicados é em memória e não garante dedupe após reinício.
+- O `StrategyLab` compara hipóteses individualmente em walk-forward, dois modos de exposição e G1 exclusivamente virtual. Consulte `docs/ARCHITECTURE.md` para definições e limitações; resultados históricos, intervalos e baselines não são previsões nem recomendações.
 - `ADMIN_DASHBOARD_TOKEN` deve ser configurado como secret privado com pelo menos 32 caracteres; sem ele o dashboard falha fechado.
 
 Frequências históricas não são probabilidades futuras. A fonte conhecida fornece resultados resolvidos, não um estado confirmado da janela de apostas.

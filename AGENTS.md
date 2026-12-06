@@ -77,6 +77,16 @@ ROULETTE-ENGINE é uma plataforma de pesquisa estatística e monitoramento da Im
 - Frequências e retorno hipotético são descritivos. Fonte conhecida não fornece estado confirmado da janela de apostas, e nenhum timer/sinal/aposta real foi implementado.
 - Validação local atual: 30 testes automatizados em PHP 8.3, build Docker, migrations 001–003 em PostgreSQL 16 isolado e smoke `/health`/`/status` (200), `/admin` autorizado (200) e sem token (401) passaram via WSL.
 
+## CORVO IA — evolução V2 (validada; deploy Render autorizado)
+
+- Adicionado `src/Roulette/Statistics/StrategyLab.php`: avaliações independentes de oito hipóteses x MODO RISCO/MODO DUPLO, treino cronológico e métricas OOS, comparação teórica/Monte Carlo, G1 virtual com perdas/stakes e ciclos auditáveis.
+- `ColumnResearchService::evaluateStrategies()` carrega o histórico pelo repositório Supabase e persiste um run `virtual_only` separado por estratégia/modo; não executa sozinho nem há agendamento novo.
+- Regras de ebooks operacionalizadas estão em `docs/ARCHITECTURE.md`; “alternância com interruptor” e “camuflados numéricos” são formalizações de pesquisa, não alegações preditivas. Revisar o comportamento conceitual com o responsável após validação.
+- `TelegramFormatter` oferece HTML escapado em português, identidade CORVO, templates observacionais/virtuais e botões HTTPS configuráveis; `TelegramNotificationGate` aplica dedupe/cooldown somente em memória.
+- Worker usa intervalo padrão `TELEGRAM_MIN_INTERVAL_SECONDS=300` e URLs opcionais `TELEGRAM_STATISTICS_URL`, `TELEGRAM_METHODOLOGY_URL`; defaults não habilitam Telegram e não incluem secrets.
+- `php tests/run.php` executado em PHP 8.3 reportou 33 testes aprovados; build Docker e smoke local `/health` 200, `/status` 200 e `/admin` sem token 401 passaram. Nenhuma chamada Supabase ou publicação real foi feita.
+- O responsável autorizou deploy Render da V2 em 2026-12-06, com condição expressa de não alterar variáveis/secrets já configurados no Render. O Blueprint `render.yaml` permanece intacto; enviar somente código/documentação/testes e confirmar a saúde após o push.
+
 ## Regras para próximas sessões
 
 1. Escopo autorizado: ColumnMapper/ColumnEngine, análise estatística, backtesting, simulação virtual, validação, monitoramento, performance auditável, relatórios Telegram e dashboard protegido. Não pedir autorização etapa a etapa.

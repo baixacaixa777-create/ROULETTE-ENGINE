@@ -1,0 +1,544 @@
+<?php
+
+declare(strict_types=1);
+
+namespace RouletteEngine\Roulette\Statistics;
+
+use Closure;
+use RouletteEngine\Roulette\Domain\Round;
+
+/**
+ * Walk-forward evaluation of explicitly described column hypotheses.
+ * All returned runs are virtual, out-of-sample evaluations of supplied observations.
+ */
+final class StrategyLab
+{
+    private const MODES = [
+        'modo_risco' => ['label' => 'MODO RISCO', 'columns' => 1],
+        'modo_duplo' => ['label' => 'MODO DUPLO', 'columns' => 2],
+    ];
+
+    private readonly ValidationEngine $validation;
+
+    public function __construct(?ValidationEngine $validation = null)
+    {
+        $this->validation = $validation ?? new ValidationEngine();
+    }
+
+    /**
+     * @param list<Round> $chronologicalRounds Actual observations, oldest first.
+     * @return list<array<string,mixed>>
+     */
+    public function evaluate(
+        array $chronologicalRounds,
+        int $minimumTrainingRounds = 30,
+        int $randomBaselineRuns = 500,
+        int $seed = 20261206,
+    ): array {
+        if ($minimumTrainingRounds < 1 || $randomBaselineRuns < 1 || $randomBaselineRuns > 10_000) {
+            throw new \InvalidArgumentException('Strategy evaluation limits are invalid.');
+        }
+        foreach ($chronologicalRounds as $round) {
+            if (!$round instanceof Round) {
+                throw new \InvalidArgumentException('Strategy lab requires chronological Round observations.');
+            }
+        }
+
+        $evaluations = [];
+        foreach ($this->hypotheses() as $strategyId => $hypothesis) {
+            $decisions = [];
+            for ($index = $minimumTrainingRounds; $index < count($chronologicalRounds); $index++) {
+                $history = array_slice($chronologicalRounds, 0, $index);
+                $decisions[$index] = $hypothesis['select']($history);
+            }
+
+            foreach (self::MODES as $modeId => $mode) {
+                $evaluations[] = $this->evaluateMode(
+                    $chronologicalRounds,
+                    $minimumTrainingRounds,
+                    $randomBaselineRuns,
+                    $seed,
+                    $strategyId,
+                    $hypothesis['description'],
+                    $decisions,
+                    $modeId,
+                    $mode
+                );
+            }
+        }
+
+        return $evaluations;
+    }
+
+    /** @return array<string,array{description:string,select:Closure}> */
+    private function hypotheses(): array
+    {
+        return [
+            'permanencia_coluna' => [
+                'description' => 'Repete a última coluna não-zero observada.',
+                'select' => static function (array $history): ?array {
+                    $last = self::lastColumns($history, 1);
+                    return $last === [] ? null : self::rank($last[0]);
+                },
+            ],
+            'alternancia_colunas' => [
+                'description' => 'Se as duas últimas colunas não-zero diferirem, testa a repetição da anterior.',
+                'select' => static function (array $history): ?array {
+                    $last = self::lastColumns($history, 2);
+                    return count($last) < 2 || $last[0] === $last[1] ? null : self::rank($last[1]);
+                },
+            ],
+            'alternancia_com_interruptor' => [
+                'description' => 'Reconhece A-B-A-X, em que X interrompe a alternância; testa B na sequência.',
+                'select' => static function (array $history): ?array {
+                    $last = array_slice($history, -4);
+                    if (count($last) !== 4 || in_array(null, array_map(
+                        static fn (Round $round): ?int => $round->columnNo,
+                        $last
+                    ), true)) {
+                        return null;
+                    }
+                    [$a, $b, $repeat, $interruptor] = array_map(
+                        static fn (Round $round): int => $round->columnNo,
+                        $last
+                    );
+                    return $a === $repeat && $a !== $b && $interruptor !== $b
+                        ? self::rank($b)
+                        : null;
+                },
+            ],
+            'permanencia_dupla' => [
+                'description' => 'Só gera decisão quando as duas últimas colunas não-zero são iguais.',
+                'select' => static function (array $history): ?array {
+                    $last = self::lastColumns($history, 2);
+                    return count($last) < 2 || $last[0] !== $last[1] ? null : self::rank($last[0]);
+                },
+            ],
+            'permanencia_tripla' => [
+                'description' => 'Só gera decisão quando as três últimas colunas não-zero são iguais.',
+                'select' => static function (array $history): ?array {
+                    $last = self::lastColumns($history, 3);
+                    return count($last) < 3 || count(array_unique($last)) !== 1 ? null : self::rank($last[0]);
+                },
+            ],
+            'distribuicao_apos_zero' => [
+                'description' => 'Hipótese operacionalizada do ebook: após zero, cobre as colunas 2 e 3; MODO RISCO isola a coluna 2.',
+                'select' => static function (array $history): ?array {
+                    if ($history === [] || $history[array_key_last($history)]->number !== 0) {
+                        return null;
+                    }
+                    return [2, 3, 1];
+                },
+            ],
+            'exclusao_de_coluna' => [
+                'description' => 'Exclui a última coluna observada; o modo duplo cobre as outras duas. O modo risco escolhe a menos frequente das duas em até 12 observações anteriores.',
+                'select' => static function (array $history): ?array {
+                    $last = self::lastColumns($history, 1);
+                    if ($last === []) {
+                        return null;
+                    }
+                    $excluded = $last[0];
+                    $remaining = array_values(array_filter([1, 2, 3], static fn (int $column): bool => $column !== $excluded));
+                    $window = array_slice($history, -12);
+                    $counts = [1 => 0, 2 => 0, 3 => 0];
+                    foreach ($window as $round) {
+                        if ($round->columnNo !== null) {
+                            $counts[$round->columnNo]++;
+                        }
+                    }
+                    usort($remaining, static fn (int $a, int $b): int => ($counts[$a] <=> $counts[$b]) ?: ($a <=> $b));
+                    return $remaining;
+                },
+            ],
+            'camuflados_numericos' => [
+                'description' => 'Usa a lista de camuflados (alvos 0–9) do ebook; após três resultados consecutivos compartilharem um alvo, ordena colunas pela cobertura desse grupo.',
+                'select' => static function (array $history): ?array {
+                    $lastThree = array_slice($history, -3);
+                    if (count($lastThree) !== 3) {
+                        return null;
+                    }
+                    $targets = self::camouflageTargets($lastThree[0]->number);
+                    $targets = array_values(array_filter(
+                        $targets,
+                        static fn (int $target): bool =>
+                            in_array($target, self::camouflageTargets($lastThree[1]->number), true)
+                            && in_array($target, self::camouflageTargets($lastThree[2]->number), true)
+                    ));
+                    if ($targets === []) {
+                        return null;
+                    }
+                    $target = $targets[0];
+                    $members = self::CAMOUFLAGE_GROUPS[$target];
+                    $counts = [1 => 0, 2 => 0, 3 => 0];
+                    foreach ($members as $number) {
+                        $column = $number === 0 ? null : ((($number - 1) % 3) + 1);
+                        if ($column !== null) {
+                            $counts[$column]++;
+                        }
+                    }
+                    $columns = [1, 2, 3];
+                    usort($columns, static fn (int $a, int $b): int => ($counts[$b] <=> $counts[$a]) ?: ($a <=> $b));
+                    return $columns;
+                },
+            ],
+        ];
+    }
+
+    /** Camouflage target groups transcribed from the supplied ebook; overlaps are intentional. */
+    private const CAMOUFLAGE_GROUPS = [
+        0 => [19, 25, 28],
+        1 => [12, 21, 23, 32, 34, 29],
+        2 => [13, 11, 31, 21, 4],
+        3 => [12, 21, 25, 36],
+        4 => [13, 15, 22, 26, 31, 28, 8],
+        5 => [14, 16, 23, 27, 32, 30],
+        6 => [15, 17, 23, 24, 32, 33, 12],
+        7 => [16, 18, 25, 34, 29],
+        8 => [17, 19, 26, 24, 35, 16],
+        9 => [18, 27, 36],
+    ];
+
+    /** @param array<int,?array> $decisions */
+    private function evaluateMode(
+        array $rounds,
+        int $trainingRounds,
+        int $baselineRuns,
+        int $seed,
+        string $strategyId,
+        string $description,
+        array $decisions,
+        string $modeId,
+        array $mode,
+    ): array {
+        $size = $mode['columns'];
+        $records = [];
+        $bets = [];
+        for ($index = $trainingRounds; $index < count($rounds); $index++) {
+            $ranked = $decisions[$index] ?? null;
+            $selected = $ranked === null ? null : array_slice($ranked, 0, $size);
+            $round = $rounds[$index];
+            $record = [
+                'round_id' => $round->roundId,
+                'settled_at' => $round->settledAt->format(DATE_ATOM),
+                'observed_number' => $round->number,
+                'observed_column' => $round->columnNo,
+                'decision_columns' => $selected,
+                'trial' => $selected !== null,
+                'net_units' => $selected === null ? null : self::netForSelection($round->columnNo, $selected, 1),
+            ];
+            $records[] = $record;
+            if ($selected !== null) {
+                $bets[] = ['round' => $round, 'columns' => $selected, 'record_index' => array_key_last($records)];
+            }
+        }
+
+        $direct = $this->summarizeDirect($bets, $size);
+        $g1 = $this->summarizeG1($rounds, $trainingRounds, $decisions, $size);
+        $random = $this->randomBaseline($bets, $size, $baselineRuns, $seed ^ crc32($strategyId . $modeId));
+        $theoreticalHitRate = ($size * 12) / 37;
+
+        return [
+            'strategy_id' => $strategyId,
+            'hypothesis' => $description,
+            'mode_id' => $modeId,
+            'mode_label' => $mode['label'],
+            'selection_size' => $size,
+            'mode' => 'virtual_only',
+            'training_rounds' => min($trainingRounds, count($rounds)),
+            'out_of_sample_rounds' => max(0, count($rounds) - $trainingRounds),
+            'direct' => $direct,
+            'g1' => $g1,
+            'random_baseline' => $random,
+            'theoretical_comparison' => [
+                'wheel' => 'European single-zero (0–36)',
+                'direct_hit_rate' => $theoreticalHitRate,
+                'direct_expected_roi' => -1 / 37,
+                'g1_expected_roi' => -1 / 37,
+                'note' => 'Referência matemática para aposta uniforme; não é previsão. ROI considera todo o valor apostado, inclusive G1.',
+            ],
+            'records' => $records,
+            'warning' => 'Historical walk-forward evaluation of observed results only; no prediction or betting recommendation.',
+        ];
+    }
+
+    /** @param list<array{round:Round,columns:list<int>,record_index:int}> $bets */
+    private function summarizeDirect(array $bets, int $selectionSize): array
+    {
+        $nets = [];
+        $hits = 0;
+        $totalStake = count($bets) * $selectionSize;
+        foreach ($bets as $bet) {
+            $net = self::netForSelection($bet['round']->columnNo, $bet['columns'], 1);
+            $nets[] = $net;
+            $hits += $net > 0 ? 1 : 0;
+        }
+
+        return $this->financialMetrics($nets, $totalStake, $hits, count($bets));
+    }
+
+    /** @param array<int,?array> $decisions */
+    private function summarizeG1(array $rounds, int $trainingRounds, array $decisions, int $selectionSize): array
+    {
+        $nets = [];
+        $records = [];
+        $stake = 0;
+        $directHits = 0;
+        $directLosses = 0;
+        $retryCount = 0;
+        $retryHits = 0;
+        $fullLosses = 0;
+        $recovered = 0;
+        $unresolved = 0;
+        $cycles = 0;
+        $index = $trainingRounds;
+
+        while ($index < count($rounds)) {
+            $ranked = $decisions[$index] ?? null;
+            if ($ranked === null) {
+                $index++;
+                continue;
+            }
+            $columns = array_slice($ranked, 0, $selectionSize);
+            $net = self::netForSelection($rounds[$index]->columnNo, $columns, 1);
+            $nets[] = $net;
+            $stake += $selectionSize;
+            $cycles++;
+            $cycle = [
+                'cycle_round_id' => $rounds[$index]->roundId,
+                'selected_columns' => $columns,
+                'direct_number' => $rounds[$index]->number,
+                'direct_net_units' => $net,
+                'g1_round_id' => null,
+                'g1_number' => null,
+                'g1_net_units' => null,
+                'total_stake_units' => $selectionSize,
+                'outcome' => $net > 0 ? 'direct_hit' : 'direct_loss',
+            ];
+
+            if ($net > 0) {
+                $directHits++;
+                $records[] = $cycle;
+                $index++;
+                continue;
+            }
+
+            $directLosses++;
+            if ($index + 1 >= count($rounds)) {
+                $unresolved++;
+                $cycle['outcome'] = 'unresolved_at_sample_end';
+                $records[] = $cycle;
+                $index++;
+                continue;
+            }
+
+            $retryNet = self::netForSelection($rounds[$index + 1]->columnNo, $columns, 2);
+            $nets[] = $retryNet;
+            $stake += $selectionSize * 2;
+            $cycle['g1_round_id'] = $rounds[$index + 1]->roundId;
+            $cycle['g1_number'] = $rounds[$index + 1]->number;
+            $cycle['g1_net_units'] = $retryNet;
+            $cycle['total_stake_units'] += $selectionSize * 2;
+            $retryCount++;
+            $retryHits += $retryNet > 0 ? 1 : 0;
+            if ($retryNet > 0) {
+                $recovered++;
+                $cycle['outcome'] = 'g1_recovered';
+            } else {
+                $fullLosses++;
+                $cycle['outcome'] = 'full_loss';
+            }
+            $records[] = $cycle;
+            $index += 2;
+        }
+
+        $allNets = $nets;
+        $risk = (new RiskEngine())->summarize($allNets);
+        $eligibleLosses = $retryCount;
+        $resolvedSuccesses = $directHits + $recovered;
+        $resolvedCycles = $cycles - $unresolved;
+
+        return [
+            'definition' => 'Virtual only: one base stake per selected column; after a losing cycle, one retry on the next observed round with twice the stake per same column. No overlapping cycles; zero is a loss.',
+            'cycles' => $cycles,
+            'direct_hits' => $directHits,
+            'direct_losses' => $directLosses,
+            'g1_retries' => $retryCount,
+            'g1_hits' => $retryHits,
+            'full_losses' => $fullLosses,
+            'unresolved_g1_losses_at_sample_end' => $unresolved,
+            'recovered_loss_rate' => $eligibleLosses === 0 ? null : $recovered / $eligibleLosses,
+            'recovered_loss_rate_ci95' => $this->validation->proportionInterval($recovered, $eligibleLosses),
+            'cycle_success_rate' => $resolvedCycles === 0 ? null : $resolvedSuccesses / $resolvedCycles,
+            'cycle_success_rate_ci95' => $this->validation->proportionInterval($resolvedSuccesses, $resolvedCycles),
+            'net_units' => array_sum($allNets),
+            'total_stake_units' => $stake,
+            'roi' => $stake === 0 ? null : array_sum($allNets) / $stake,
+            'roi_ci95_approx' => self::meanRoiInterval($allNets, $stake),
+            'max_drawdown_units' => $risk['max_drawdown_units'],
+            'losses' => $directLosses + $fullLosses,
+            'records' => $records,
+        ];
+    }
+
+    /** @param list<array{round:Round,columns:list<int>,record_index:int}> $bets */
+    private function randomBaseline(array $bets, int $selectionSize, int $runs, int $seed): array
+    {
+        if ($bets === []) {
+            return [
+                'method' => 'Repetições de escolhas aleatórias uniformes, sobre as mesmas rodadas reais fora da amostra.',
+                'runs' => $runs,
+                'trials' => 0,
+                'mean_hit_rate' => null,
+                'mean_roi' => null,
+                'roi_interval_95_percentile' => null,
+                'probability_random_roi_at_least_observed' => null,
+            ];
+        }
+
+        $state = $seed & 0x7fffffff;
+        if ($state === 0) {
+            $state = 246353424;
+        }
+        $rois = [];
+        $hitRates = [];
+        foreach (range(1, $runs) as $_) {
+            $net = 0;
+            $hits = 0;
+            foreach ($bets as $bet) {
+                $first = self::nextRandomColumn($state);
+                $columns = [$first];
+                if ($selectionSize === 2) {
+                    $second = self::nextRandomColumn($state);
+                    while ($second === $first) {
+                        $second = self::nextRandomColumn($state);
+                    }
+                    $columns[] = $second;
+                }
+                $outcome = self::netForSelection($bet['round']->columnNo, $columns, 1);
+                $net += $outcome;
+                $hits += $outcome > 0 ? 1 : 0;
+            }
+            $rois[] = $net / (count($bets) * $selectionSize);
+            $hitRates[] = $hits / count($bets);
+        }
+
+        $observedNet = array_sum(array_map(
+            static fn (array $bet): int => self::netForSelection($bet['round']->columnNo, $bet['columns'], 1),
+            $bets
+        ));
+        $observedRoi = $observedNet / (count($bets) * $selectionSize);
+        $atLeast = count(array_filter($rois, static fn (float $roi): bool => $roi >= $observedRoi));
+        sort($rois, SORT_NUMERIC);
+        sort($hitRates, SORT_NUMERIC);
+
+        return [
+            'method' => 'Monte Carlo determinístico: escolhas uniformes de 1 ou 2 colunas, mesmas rodadas reais fora da amostra; não gera nem substitui resultados observados.',
+            'runs' => $runs,
+            'trials' => count($bets),
+            'mean_hit_rate' => array_sum($hitRates) / count($hitRates),
+            'mean_roi' => array_sum($rois) / count($rois),
+            'roi_interval_95_percentile' => [
+                'lower' => self::percentile($rois, 0.025),
+                'upper' => self::percentile($rois, 0.975),
+            ],
+            'probability_random_roi_at_least_observed' => ($atLeast + 1) / ($runs + 1),
+            'observed_roi' => $observedRoi,
+        ];
+    }
+
+    /** @param list<int> $nets */
+    private function financialMetrics(array $nets, int $totalStake, int $hits, int $trials): array
+    {
+        $risk = (new RiskEngine())->summarize($nets);
+        return [
+            'trials' => $trials,
+            'hits' => $hits,
+            'losses' => $trials - $hits,
+            'hit_rate' => $trials === 0 ? null : $hits / $trials,
+            'hit_rate_ci95' => $this->validation->proportionInterval($hits, $trials),
+            'net_units' => array_sum($nets),
+            'total_stake_units' => $totalStake,
+            'roi' => $totalStake === 0 ? null : array_sum($nets) / $totalStake,
+            'roi_ci95_approx' => self::meanRoiInterval($nets, $totalStake),
+            'max_drawdown_units' => $risk['max_drawdown_units'],
+        ];
+    }
+
+    /** @param list<int> $nets */
+    private static function meanRoiInterval(array $nets, int $stake): ?array
+    {
+        $count = count($nets);
+        if ($count < 2 || $stake === 0) {
+            return null;
+        }
+        $mean = array_sum($nets) / $count;
+        $variance = array_sum(array_map(static fn (int $net): float => ($net - $mean) ** 2, $nets)) / ($count - 1);
+        $margin = 1.959963984540054 * sqrt($variance / $count) * $count / $stake;
+        $roi = array_sum($nets) / $stake;
+        return ['lower' => $roi - $margin, 'upper' => $roi + $margin, 'method' => 'normal approximation; exploratory'];
+    }
+
+    private static function netForSelection(?int $observedColumn, array $columns, int $stakePerColumn): int
+    {
+        $net = 0;
+        foreach ($columns as $column) {
+            $net += $observedColumn === $column ? 2 * $stakePerColumn : -$stakePerColumn;
+        }
+        return $net;
+    }
+
+    private static function nextRandomColumn(int &$state): int
+    {
+        // xorshift32; local state keeps tests deterministic without changing PHP's global RNG.
+        $state ^= ($state << 13) & 0x7fffffff;
+        $state ^= ($state >> 17);
+        $state ^= ($state << 5) & 0x7fffffff;
+        $state &= 0x7fffffff;
+        return ($state % 3) + 1;
+    }
+
+    private static function percentile(array $sorted, float $fraction): float
+    {
+        if (count($sorted) === 1) {
+            return $sorted[0];
+        }
+        $position = $fraction * (count($sorted) - 1);
+        $lower = (int) floor($position);
+        $upper = (int) ceil($position);
+        if ($lower === $upper) {
+            return $sorted[$lower];
+        }
+        $weight = $position - $lower;
+        return $sorted[$lower] * (1 - $weight) + $sorted[$upper] * $weight;
+    }
+
+    /** @param list<Round> $history @return list<int> */
+    private static function lastColumns(array $history, int $count): array
+    {
+        $columns = [];
+        for ($index = count($history) - 1; $index >= 0 && count($columns) < $count; $index--) {
+            if ($history[$index]->columnNo !== null) {
+                $columns[] = $history[$index]->columnNo;
+            }
+        }
+        return $columns;
+    }
+
+    /** @return list<int> */
+    private static function rank(int $preferred): array
+    {
+        return [$preferred, ...array_values(array_filter([1, 2, 3], static fn (int $column): bool => $column !== $preferred))];
+    }
+
+    /** @return list<int> Numeric camouflage target groups containing the result. */
+    private static function camouflageTargets(int $number): array
+    {
+        $targets = [];
+        foreach (self::CAMOUFLAGE_GROUPS as $target => $members) {
+            if (in_array($number, $members, true)) {
+                $targets[] = $target;
+            }
+        }
+        return $targets;
+    }
+}

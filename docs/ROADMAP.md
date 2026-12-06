@@ -65,6 +65,18 @@ Escopo autorizado pelo responsável: implementar plataforma estatística modular
 - [ ] Configurar Telegram e token do dashboard no Render, somente por ação privada do responsável.
 - [ ] Testar entrega Telegram real após configuração privada; a suíte usa transporte falso e nenhum token foi fornecido/configurado.
 - Validação local desta implementação: 30 casos automatizados aprovados em PHP 8.3; migrations 001–003 aplicadas em PostgreSQL 16 descartável; build Docker e smoke `/health`, `/status`, `/admin` autorizado/401 passaram via WSL.
+
+## CORVO IA — evolução V2 (validada; deploy Render autorizado)
+
+- [x] `StrategyLab` avalia separadamente oito hipóteses e dois modos de exposição: MODO RISCO (uma coluna) e MODO DUPLO (duas colunas).
+- [x] Walk-forward expansivo: cada decisão recebe somente observações anteriores; treinamento inicial separado da cauda fora da amostra.
+- [x] Métricas diretas/G1 contabilizam stakes, acertos, perdas, ROI, drawdown e intervalos exploratórios; G1 fica exclusivamente virtual e registra ciclos/rodadas usados.
+- [x] Referência de roleta europeia (`12/37` por coluna; ROI teórico `-1/37`) e Monte Carlo de escolhas aleatórias uniformes na mesma amostra OOS. Comparações não são previsões nem demonstram vantagem.
+- [x] TelegramFormatter produz mensagens HTML profissionais em português, com identidade CORVO, templates descritivos/virtuais e botões opcionais de estatísticas/metodologia.
+- [x] TelegramNotificationGate suprime conteúdo duplicado e limita frequência em processo; sem persistência local ou garantia de deduplicação entre reinícios.
+- [x] Validar a implementação V2 com testes automatizados e build/smoke Docker local. Não fazer deploy nem alterar Supabase production nesta etapa.
+- [ ] Enviar a V2 à branch `main` para deploy Render autorizado, preservando todas as variáveis e secrets já configurados; confirmar `/health` e `/status` depois do push.
+- Hipóteses são operacionalizações pesquisáveis dos ebooks, não promessas dos autores: alternância com interruptor = padrão A-B-A-X; camuflados usa grupos numéricos transcritos e interseção nos três resultados anteriores; exclusão avalia a coluna omitida. Definições e limitações estão em `docs/ARCHITECTURE.md`.
 - Destino confirmado: projeto `axlvtntjjsciqgtfitcv`, production. Antes da execução: migration 001 presente e 98 linhas em `roulette_rounds`. Aplicadas exclusivamente 002/003; `migration list --remote` confirmou 001, 002 e 003.
 - Após aplicação: 99 linhas em `roulette_rounds` (uma nova linha durante a janela de coleta), `column_mismatch_count=0`, 3 zeros com coluna NULL, 96 resultados 1–36 com coluna válida; coluna gerada STORED, constraint validada e índice presente.
 - `simulation_runs` existe, está com RLS ativado, possui 4 constraints validadas e índice. A tabela está vazia no momento da verificação.

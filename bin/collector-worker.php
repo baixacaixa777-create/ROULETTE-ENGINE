@@ -13,6 +13,8 @@ use RouletteEngine\Roulette\Statistics\ColumnEngine;
 use RouletteEngine\Roulette\Source\EvolutionRoundsClient;
 use RouletteEngine\Support\CollectorConfig;
 use RouletteEngine\Support\Logger;
+use RouletteEngine\Telegram\TelegramFormatter;
+use RouletteEngine\Telegram\TelegramNotificationGate;
 use RouletteEngine\Telegram\TelegramService;
 
 $running = true;
@@ -69,14 +71,38 @@ $collector = new RoundCollector(
     $config->gapThresholdSeconds
 );
 $telegram = null;
+$telegramFormatter = null;
+$telegramGate = new TelegramNotificationGate();
+$telegramMinimumInterval = 300;
+$telegramIntervalValid = true;
+$configuredMinimumInterval = getenv('TELEGRAM_MIN_INTERVAL_SECONDS');
+if ($configuredMinimumInterval !== false && trim($configuredMinimumInterval) !== '') {
+    $parsedMinimumInterval = filter_var($configuredMinimumInterval, FILTER_VALIDATE_INT);
+    if ($parsedMinimumInterval === false || $parsedMinimumInterval < 0 || $parsedMinimumInterval > 86_400) {
+        $telegramIntervalValid = false;
+    } else {
+        $telegramMinimumInterval = $parsedMinimumInterval;
+    }
+}
 $telegramEnabled = strtolower(trim(getenv('TELEGRAM_REPORTS_ENABLED') ?: 'false'));
-if (!in_array($telegramEnabled, ['true', 'false', '1', '0', 'yes', 'no'], true)) {
+if (!$telegramIntervalValid) {
+    Logger::log('error', 'Telegram notification interval is invalid; reports remain disabled');
+} elseif (!in_array($telegramEnabled, ['true', 'false', '1', '0', 'yes', 'no'], true)) {
     Logger::log('error', 'Telegram report setting is invalid; reports remain disabled');
 } elseif (in_array($telegramEnabled, ['true', '1', 'yes'], true)) {
     $token = trim(getenv('TELEGRAM_BOT_TOKEN') ?: '');
     $chatId = trim(getenv('TELEGRAM_CHAT_ID') ?: '');
     if ($token !== '' && $chatId !== '') {
         $telegram = new TelegramService($httpClient, $token, $chatId);
+        try {
+            $telegramFormatter = new TelegramFormatter(
+                trim(getenv('TELEGRAM_STATISTICS_URL') ?: ''),
+                trim(getenv('TELEGRAM_METHODOLOGY_URL') ?: '')
+            );
+        } catch (Throwable $exception) {
+            Logger::log('error', 'Telegram button URL configuration is invalid; reports remain disabled');
+            $telegram = null;
+        }
     } else {
         Logger::log('warning', 'Telegram reports requested but credentials are not configured');
     }
@@ -107,23 +133,28 @@ while ($running) {
             Logger::log('info', 'Collector cycle completed', $context);
         }
 
-        if ($telegram !== null && $report->newRounds !== []) {
+        if ($telegram !== null && $telegramFormatter !== null && $report->newRounds !== []) {
             $latest = $report->newRounds[array_key_last($report->newRounds)];
             $analysis = (new ColumnEngine())->analyze($report->observedRounds, count($report->observedRounds));
             $counts = $analysis['column_counts'];
-            $text = sprintf(
-                "Immersive Roulette — resultado observado\nNúmero: %d | coluna: %s\nSnapshot da fonte: %d rodadas; colunas 1/2/3: %d/%d/%d; zero: %d.\nFrequências descritivas da janela recebida, não probabilidades futuras nem recomendações.",
+            $text = $telegramFormatter->observedResult(
                 $latest->number,
-                $latest->columnNo === null ? 'nenhuma (zero)' : (string) $latest->columnNo,
+                $latest->columnNo,
                 $analysis['sample_size'],
-                $counts[1],
-                $counts[2],
-                $counts[3],
+                $counts,
                 $analysis['zero_count']
             );
             try {
-                $telegram->publishReport($text);
-                Logger::log('info', 'Telegram descriptive report published', ['round_count' => count($report->newRounds)]);
+                $fingerprint = hash('sha256', implode('|', array_map(
+                    static fn ($round): string => $round->roundId,
+                    $report->newRounds
+                )));
+                if ($telegramGate->shouldPublish($fingerprint, $telegramMinimumInterval)) {
+                    $telegram->publishHtml($text, $telegramFormatter->inlineKeyboard());
+                    Logger::log('info', 'Telegram formatted observational report published', ['round_count' => count($report->newRounds)]);
+                } else {
+                    Logger::log('info', 'Telegram notification suppressed by duplicate/cooldown guard');
+                }
             } catch (Throwable $exception) {
                 Logger::log('error', 'Telegram report publication failed', ['error_type' => get_class($exception)]);
             }
@@ -134,6 +165,19 @@ while ($running) {
             $context['http_status'] = $exception->statusCode;
         }
         Logger::log('error', 'Collector cycle failed; no synthetic results were generated', $context);
+        if ($telegram !== null && $telegramFormatter !== null) {
+            $fingerprint = hash('sha256', 'api-unavailable|' . get_class($exception) . '|' . ($context['http_status'] ?? ''));
+            if ($telegramGate->shouldPublish($fingerprint, $telegramMinimumInterval)) {
+                try {
+                    $telegram->publishHtml(
+                        $telegramFormatter->apiUnavailable('a roleta', get_class($exception)),
+                        $telegramFormatter->inlineKeyboard()
+                    );
+                } catch (Throwable $telegramException) {
+                    Logger::log('error', 'Telegram API-unavailable notice failed', ['error_type' => get_class($telegramException)]);
+                }
+            }
+        }
     }
 
     for ($second = 0; $second < $config->intervalSeconds && $running; $second++) {
