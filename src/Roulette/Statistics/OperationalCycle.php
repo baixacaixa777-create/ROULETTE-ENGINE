@@ -12,7 +12,7 @@ use RouletteEngine\Roulette\Domain\Round;
 final class OperationalCycle
 {
     /** @return array{state:array<string,mixed>,events:list<array<string,mixed>>} */
-    public function advance(array $state, Round $round, ?array $rankedColumns): array
+    public function advance(array $state, Round $round, ?array $rankedColumns, bool $gapDetected = false): array
     {
         $state = self::normalize($state);
         $events = [];
@@ -20,10 +20,17 @@ final class OperationalCycle
         $column = $round->columnNo;
         $canProject = true;
 
+        if ($gapDetected && is_array($pending)) {
+            $state['pending'] = null;
+            $events[] = ['type' => 'gap_reset', 'round' => $round];
+            $pending = null;
+        }
+
         if (is_array($pending) && $round->roundId !== ($pending['based_on_round_id'] ?? null)) {
             $risk = $pending['risk_columns'];
+            $coveredColumns = $pending['double_columns'] ?? $risk;
             if ($pending['stage'] === 'awaiting_direct') {
-                if ($column !== null && in_array($column, $risk, true)) {
+                if ($column !== null && in_array($column, $coveredColumns, true)) {
                     $state['wins_direct']++;
                     $state['streak']++;
                     $events[] = ['type' => 'direct', 'round' => $round];
@@ -33,7 +40,7 @@ final class OperationalCycle
                     $canProject = false;
                     $events[] = ['type' => 'g1_pending', 'round' => $round, 'pending' => $state['pending']];
                 }
-            } elseif ($column !== null && in_array($column, $risk, true)) {
+            } elseif ($column !== null && in_array($column, $coveredColumns, true)) {
                 $state['wins_g1']++;
                 $state['streak']++;
                 $events[] = ['type' => 'g1', 'round' => $round];

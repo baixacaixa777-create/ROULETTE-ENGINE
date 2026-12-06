@@ -288,7 +288,7 @@ $test('operational cycle persists through direct, G1, and RED transitions', stat
     assertSameValue([2, 3], $state['pending']['double_columns'], 'Projection stores the double selection.');
 
     unset($state['pending']['based_on_number']);
-    $miss = fixtureRound('cycle-miss', 3, 'red', 'odd', '2026-01-01T00:00:02Z', '2026-01-01T00:00:03Z');
+    $miss = fixtureRound('cycle-miss', 1, 'red', 'odd', '2026-01-01T00:00:02Z', '2026-01-01T00:00:03Z');
     $transition = $cycle->advance($state, $miss, [1, 2, 3]);
     $state = $transition['state'];
     assertSameValue('awaiting_g1', $state['pending']['stage'], 'First miss must keep the pending cycle open for G1.');
@@ -300,14 +300,69 @@ $test('operational cycle persists through direct, G1, and RED transitions', stat
     assertSameValue(1, $state['wins_g1'], 'G1 hit increments the durable cumulative counter.');
     assertSameValue(1, $state['streak'], 'G1 hit increments the win streak.');
 
-    $directMiss = fixtureRound('cycle-direct-miss', 2, 'black', 'even', '2026-01-01T00:00:06Z', '2026-01-01T00:00:07Z');
+    $directMiss = fixtureRound('cycle-direct-miss', 1, 'red', 'odd', '2026-01-01T00:00:06Z', '2026-01-01T00:00:07Z');
     $state = $cycle->advance($state, $directMiss, [2, 3, 1])['state'];
-    $red = fixtureRound('cycle-red', 6, 'black', 'even', '2026-01-01T00:00:08Z', '2026-01-01T00:00:09Z');
+    $g1Miss = fixtureRound('cycle-g1-miss', 4, 'black', 'even', '2026-01-01T00:00:08Z', '2026-01-01T00:00:09Z');
+    $state = $cycle->advance($state, $g1Miss, [1, 2, 3])['state'];
+    $red = fixtureRound('cycle-red', 4, 'black', 'even', '2026-01-01T00:00:10Z', '2026-01-01T00:00:11Z');
     $transition = $cycle->advance($state, $red, [1, 2, 3]);
     assertSameValue(['red', 'cycle_report', 'projection'], array_column($transition['events'], 'type'), 'RED must trigger the report and next projection.');
     assertSameValue(1, $transition['state']['wins_g1'], 'Accumulated wins survive RED.');
     assertSameValue(1, $transition['state']['losses'], 'RED increments cumulative losses.');
     assertSameValue(0, $transition['state']['streak'], 'RED resets only the current win streak.');
+});
+
+$test('double-mode column hit counts as a direct win even when risk column misses', static function (): void {
+    $cycle = new OperationalCycle();
+    $base = fixtureRound('cycle-double-base', 20, 'black', 'even', '2026-01-01T00:01:00Z', '2026-01-01T00:01:01Z');
+    $state = $cycle->advance(OperationalCycle::empty(), $base, [2, 1, 3])['state'];
+    $hit = fixtureRound('cycle-double-hit-22', 22, 'black', 'even', '2026-01-01T00:01:02Z', '2026-01-01T00:01:03Z');
+    $transition = $cycle->advance($state, $hit, [1, 2, 3]);
+    assertSameValue(1, $transition['state']['wins_direct'], 'Number 22 maps to column 1 and is covered by the 2+1 double projection.');
+    assertSameValue(0, $transition['state']['wins_g1'], 'A direct double-mode hit must not wait for G1.');
+    assertSameValue('direct', $transition['events'][0]['type'], 'The covered outcome is classified as a direct win.');
+});
+
+$test('operational cycle suppresses RED across detected source gaps', static function (): void {
+    $cycle = new OperationalCycle();
+    $base = fixtureRound('gap-base', 7, 'red', 'odd', '2026-01-01T00:00:00Z', '2026-01-01T00:00:01Z');
+    $state = $cycle->advance(OperationalCycle::empty(), $base, [2, 3, 1])['state'];
+    $afterGap = fixtureRound('gap-next', 4, 'black', 'even', '2026-01-01T00:03:00Z', '2026-01-01T00:03:01Z');
+    $transition = $cycle->advance($state, $afterGap, null, true);
+    assertSameValue(0, $transition['state']['losses'], 'A missing interval must not be settled as a RED.');
+    assertSameValue(null, $transition['state']['pending'], 'The uncertain cycle must be abandoned.');
+    assertSameValue(['gap_reset'], array_column($transition['events'], 'type'), 'Gap handling emits only the reset event without a validated selection.');
+});
+
+$test('automatic strategy selection remains off until OOS validation is sufficient', static function () use ($parser): void {
+    $rounds = $parser->parseRecords([
+        fixtureEvent('selector-1', 1, 'red', 'odd', '2026-01-01T00:00:00Z', '2026-01-01T00:00:01Z'),
+        fixtureEvent('selector-2', 2, 'black', 'even', '2026-01-01T00:00:02Z', '2026-01-01T00:00:03Z'),
+    ]);
+    assertSameValue(null, (new StrategyLab())->validatedNextSelection($rounds), 'Short histories cannot authorize automatic entries.');
+});
+
+$test('automatic selector returns only a multiplicity-adjusted OOS-qualified strategy', static function (): void {
+    $rounds = [];
+    $origin = new DateTimeImmutable('2026-01-01T00:00:00Z');
+    for ($index = 0; $index < 1_100; $index++) {
+        $settledAt = $origin->modify('+' . ($index * 60) . ' seconds');
+        $rounds[] = new Round(
+            'selector-validation-' . $index,
+            'configured-table',
+            1,
+            1,
+            'red',
+            'odd',
+            $settledAt->modify('-50 seconds'),
+            $settledAt
+        );
+    }
+    $selection = (new StrategyLab())->validatedNextSelection($rounds);
+    assertTrue(is_array($selection), 'A deliberately strong synthetic OOS signal should pass the statistical gate.');
+    assertTrue($selection['oos_rounds'] >= 500, 'Qualified selection must include the minimum OOS sample.');
+    assertTrue($selection['adjusted_lower_bounds']['modo_risco'] > 1 / 3, 'Risk mode lower bound must clear its break-even rate.');
+    assertTrue($selection['adjusted_lower_bounds']['modo_duplo'] > 2 / 3, 'Double mode lower bound must clear its break-even rate.');
 });
 
 $test('operational Telegram templates use the requested CORVO messages', static function (): void {
@@ -321,6 +376,7 @@ $test('operational Telegram templates use the requested CORVO messages', static 
     assertTrue(str_contains($formatter->corvoG1Win(5, 2, 4), 'WIN G1'), 'G1 template is available.');
     assertTrue(str_contains($formatter->corvoRed(), 'Encerrando ciclo'), 'RED template is available.');
     assertTrue(str_contains($formatter->corvoCycleReport(['wins_direct' => 2, 'wins_g1' => 1, 'losses' => 1]), 'Assertividade: 75,00%'), 'Cycle report computes cumulative accuracy.');
+    assertTrue(!method_exists($formatter, 'observedResult'), 'Generic observed-result Telegram message is removed.');
 });
 
 $test('operational cycle snapshots use the existing append-only Supabase table', static function (): void {

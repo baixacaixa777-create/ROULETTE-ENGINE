@@ -18,26 +18,6 @@ final class TelegramFormatter
         }
     }
 
-    public function observedResult(int $number, ?int $column, int $sampleSize, array $counts, int $zeros): string
-    {
-        return $this->frame(
-            '🎲 <b>RESULTADO OBSERVADO</b>',
-            sprintf(
-                'Número: <b>%d</b> · Coluna: <b>%s</b>' . "\n" .
-                'Amostra recebida: %d rodadas' . "\n" .
-                'Colunas 1/2/3: %d / %d / %d · zeros: %d',
-                $number,
-                $column === null ? 'zero' : (string) $column,
-                $sampleSize,
-                $counts[1] ?? 0,
-                $counts[2] ?? 0,
-                $counts[3] ?? 0,
-                $zeros
-            ),
-            'Frequências históricas descritivas; não são probabilidades futuras nem recomendações.'
-        );
-    }
-
     public function corvoProjection(int $triggerNumber, array $riskColumns, array $doubleColumns): string
     {
         return $this->frame(
@@ -70,6 +50,18 @@ final class TelegramFormatter
             '🎲 Número: <b>' . $number . '</b>' . "\n" .
             '📊 Coluna: <b>' . self::columnLabel($column) . '</b>' . "\n\n" .
             '🏆 Sequência de WINs: <b>' . $streak . '</b>',
+            'Nada passa despercebido. 18+ | Jogue com responsabilidade.'
+        );
+    }
+
+    public function corvoG1Pending(int $number, ?int $column): string
+    {
+        return $this->frame(
+            '⚠️ <b>NÃO DEU DIRETO</b>',
+            '🎲 Número: <b>' . $number . '</b>' . "\n" .
+            '📊 Coluna: <b>' . self::columnLabel($column) . '</b>' . "\n\n" .
+            '🎲 FAZER GALE 1' . "\n" .
+            '⏳ Aguardando o próximo resultado.',
             'Nada passa despercebido. 18+ | Jogue com responsabilidade.'
         );
     }

@@ -32,7 +32,7 @@ final class CollectorConfig
             in_array($enabledValue, ['true', '1', 'yes'], true),
             self::env('ROULETTE_API_URL', 'https://data.spinlytics.workers.dev/proxy/svc-evolution-game-events/api/immersiveroulette?last=true'),
             self::env('ROULETTE_TABLE_ID', '7x0b1tgh7agmf6hv'),
-            self::integerEnv('COLLECTOR_INTERVAL_SECONDS', 60, 60, 86_400),
+            self::integerEnv('COLLECTOR_INTERVAL_SECONDS', 5, 1, 86_400),
             self::integerEnv('API_TIMEOUT_SECONDS', 10, 1, 120),
             self::integerEnv('COLLECTOR_STALE_AFTER_SECONDS', 180, 30, 86_400),
             self::integerEnv('COLLECTOR_GAP_THRESHOLD_SECONDS', 90, 30, 86_400),

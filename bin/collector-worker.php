@@ -88,6 +88,7 @@ $collector = new RoundCollector(
     $config->staleAfterSeconds,
     $config->gapThresholdSeconds
 );
+$pollIntervalSeconds = min($config->intervalSeconds, 5);
 $telegram = null;
 $telegramFormatter = null;
 $telegramGate = new TelegramNotificationGate();
@@ -194,7 +195,8 @@ $publishCycleMessage = static function (string $eventKey, string $eventType, str
 
 Logger::log('info', 'Collector worker started', [
     'table_id' => $config->tableId,
-    'interval_seconds' => $config->intervalSeconds,
+    'interval_seconds' => $pollIntervalSeconds,
+    'configured_interval_seconds' => $config->intervalSeconds,
 ]);
 
 $deploymentId = trim(getenv('RENDER_GIT_COMMIT') ?: '');
@@ -283,7 +285,8 @@ while ($running) {
                 if ($baselineIndex >= 0) {
                     $baseline = array_slice($history, 0, $baselineIndex + 1);
                     $baseRound = $baseline[array_key_last($baseline)];
-                    $ranked = $strategyLab->nextSelections($baseline)['frequencia_janela']['ranked_columns'] ?? null;
+                    $validatedSelection = $strategyLab->validatedNextSelection($baseline);
+                    $ranked = $validatedSelection['ranked_columns'] ?? null;
                     $initialized = $operationalCycle->advance(OperationalCycle::empty(), $baseRound, $ranked);
                     $cycleState = $initialized['state'];
                     $cycleStateRepository->append($baseRound->roundId, $cycleState, $baseRound->settledAt);
@@ -320,9 +323,16 @@ while ($running) {
                 if ($prefix === []) {
                     continue;
                 }
-                $counts = (new ColumnEngine())->analyze($prefix, count($prefix));
-                $ranked = $strategyLab->nextSelections($prefix)['frequencia_janela']['ranked_columns'] ?? null;
-                $transition = $operationalCycle->advance($cycleState, $newRound, $ranked);
+                $validatedSelection = $strategyLab->validatedNextSelection($prefix);
+                $ranked = $validatedSelection['ranked_columns'] ?? null;
+                $gapDetected = false;
+                $lastSettledAt = $cycleState['last_settled_at'] ?? null;
+                if (is_string($lastSettledAt)) {
+                    $gapDetected = ($newRound->settledAt->getTimestamp()
+                        - (new DateTimeImmutable($lastSettledAt))->getTimestamp())
+                        > max($config->gapThresholdSeconds, $config->staleAfterSeconds);
+                }
+                $transition = $operationalCycle->advance($cycleState, $newRound, $ranked, $gapDetected);
                 $cycleState = $transition['state'];
                 $cycleStateRepository->append($newRound->roundId, $cycleState, $newRound->settledAt);
                 $latestRoundEvents = $transition['events'];
@@ -337,23 +347,6 @@ while ($running) {
                     ]);
                 }
                 $latestNewRound = $report->newRounds[array_key_last($report->newRounds)];
-                $latestPrefix = array_values(array_filter(
-                    $history,
-                    static fn ($historyRound): bool => $historyRound->settledAt <= $latestNewRound->settledAt
-                ));
-                $latestCounts = (new ColumnEngine())->analyze($latestPrefix, count($latestPrefix));
-                $publishCycleMessage(
-                    'observed:' . $latestNewRound->roundId,
-                    'observed_round',
-                    $telegramFormatter->observedResult(
-                        $latestNewRound->number,
-                        $latestNewRound->columnNo,
-                        $latestCounts['sample_size'],
-                        $latestCounts['column_counts'],
-                        $latestCounts['zero_count']
-                    )
-                );
-
                 foreach ($latestRoundEvents as $event) {
                     $eventRound = $event['round'] ?? $latestNewRound;
                     $roundKey = $eventRound->roundId;
@@ -398,13 +391,16 @@ while ($running) {
                     } elseif ($event['type'] === 'g1_pending') {
                         $publishCycleMessage(
                             'g1-pending:' . $roundKey,
-                            'projection',
-                            $telegramFormatter->corvoProjection(
-                                $event['pending']['based_on_number'],
-                                $event['pending']['risk_columns'],
-                                $event['pending']['double_columns']
+                            'cycle_g1',
+                            $telegramFormatter->corvoG1Pending(
+                                $eventRound->number,
+                                $eventRound->columnNo
                             )
                         );
+                    } elseif ($event['type'] === 'gap_reset') {
+                        Logger::log('warning', 'Pending cycle abandoned across a round-data gap; RED suppressed', [
+                            'round_id' => $eventRound->roundId,
+                        ]);
                     }
                 }
             }
@@ -423,7 +419,7 @@ while ($running) {
         );
     }
 
-    for ($second = 0; $second < $config->intervalSeconds && $running; $second++) {
+    for ($second = 0; $second < $pollIntervalSeconds && $running; $second++) {
         sleep(1);
     }
 }

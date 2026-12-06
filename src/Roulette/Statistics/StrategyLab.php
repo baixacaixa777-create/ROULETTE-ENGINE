@@ -88,6 +88,85 @@ final class StrategyLab
         return $selections;
     }
 
+    /**
+     * Selects a strategy only when both operational modes clear a multiplicity-adjusted
+     * walk-forward lower confidence bound above their break-even hit rate.
+     *
+     * @param list<Round> $chronologicalRounds
+     * @return array{strategy_id:string,ranked_columns:list<int>,oos_rounds:int,adjusted_lower_bounds:array{modo_risco:float,modo_duplo:float}}|null
+     */
+    public function validatedNextSelection(array $chronologicalRounds, int $minimumOosTrials = 500): ?array
+    {
+        foreach ($chronologicalRounds as $round) {
+            if (!$round instanceof Round) {
+                throw new \InvalidArgumentException('Strategy lab requires chronological Round observations.');
+            }
+        }
+        if ($minimumOosTrials < 1) {
+            throw new \InvalidArgumentException('Minimum OOS trial count must be positive.');
+        }
+
+        $window = array_slice($chronologicalRounds, -1500);
+        if (count($window) < $minimumOosTrials + 30) {
+            return null;
+        }
+
+        $trainingRounds = max(30, intdiv(count($window), 2));
+        $evaluations = $this->evaluate($window, $trainingRounds, 1);
+        $familySize = max(1, count($this->hypotheses()) * count(self::MODES));
+        // Bonferroni-adjusted two-sided 95% family-wise coverage across candidates/modes.
+        $z = self::normalQuantile(1 - (0.05 / (2 * $familySize)));
+        $eligible = [];
+        foreach ($evaluations as $evaluation) {
+            $modeId = $evaluation['mode_id'];
+            $trials = (int) $evaluation['direct']['trials'];
+            if ($trials < $minimumOosTrials) {
+                continue;
+            }
+            $hits = (int) $evaluation['direct']['hits'];
+            $interval = $this->validation->proportionInterval($hits, $trials, $z);
+            $breakEven = $modeId === 'modo_duplo' ? 2 / 3 : 1 / 3;
+            if ($interval === null || $interval['lower'] <= $breakEven) {
+                continue;
+            }
+            $eligible[$evaluation['strategy_id']][$modeId] = [
+                'lower' => $interval['lower'],
+                'trials' => $trials,
+            ];
+        }
+
+        $selections = $this->nextSelections($window);
+        $best = null;
+        foreach ($eligible as $strategyId => $modes) {
+            if (!isset($modes['modo_risco'], $modes['modo_duplo'])) {
+                continue;
+            }
+            $ranked = $selections[$strategyId]['ranked_columns'] ?? null;
+            if (!is_array($ranked) || count($ranked) < 2) {
+                continue;
+            }
+            $score = min($modes['modo_risco']['lower'] - (1 / 3), $modes['modo_duplo']['lower'] - (2 / 3));
+            if ($best === null || $score > $best['score']) {
+                $best = [
+                    'score' => $score,
+                    'strategy_id' => $strategyId,
+                    'ranked_columns' => $ranked,
+                    'oos_rounds' => min($modes['modo_risco']['trials'], $modes['modo_duplo']['trials']),
+                    'adjusted_lower_bounds' => [
+                        'modo_risco' => $modes['modo_risco']['lower'],
+                        'modo_duplo' => $modes['modo_duplo']['lower'],
+                    ],
+                ];
+            }
+        }
+
+        if ($best === null) {
+            return null;
+        }
+        unset($best['score']);
+        return $best;
+    }
+
     /** @return array<string,array{description:string,select:Closure}> */
     private function hypotheses(): array
     {
@@ -558,6 +637,30 @@ final class StrategyLab
         $state ^= ($state << 5) & 0x7fffffff;
         $state &= 0x7fffffff;
         return ($state % 3) + 1;
+    }
+
+    private static function normalQuantile(float $probability): float
+    {
+        // Acklam inverse-normal approximation; probability is strictly between 0 and 1.
+        $a = [-39.6968302866538, 220.946098424521, -275.928510446969, 138.357751867269, -30.6647980661472, 2.50662827745924];
+        $b = [-54.4760987982241, 161.585836858041, -155.698979859887, 66.8013118877197, -13.2806815528857];
+        $c = [-0.00778489400243029, -0.322396458041136, -2.40075827716184, -2.54973253934373, 4.37466414146497, 2.93816398269878];
+        $d = [0.00778469570904146, 0.32246712907004, 2.445134137143, 3.75440866190742];
+        $low = 0.02425;
+        $high = 1 - $low;
+
+        if ($probability < $low) {
+            $q = sqrt(-2 * log($probability));
+            return (((((($c[0] * $q + $c[1]) * $q + $c[2]) * $q + $c[3]) * $q + $c[4]) * $q + $c[5])
+                / (((($d[0] * $q + $d[1]) * $q + $d[2]) * $q + $d[3]) * $q + 1));
+        }
+        if ($probability > $high) {
+            return -self::normalQuantile(1 - $probability);
+        }
+        $q = $probability - 0.5;
+        $r = $q * $q;
+        return (((((($a[0] * $r + $a[1]) * $r + $a[2]) * $r + $a[3]) * $r + $a[4]) * $r + $a[5]) * $q)
+            / (((((($b[0] * $r + $b[1]) * $r + $b[2]) * $r + $b[3]) * $r + $b[4]) * $r + 1));
     }
 
     private static function percentile(array $sorted, float $fraction): float
