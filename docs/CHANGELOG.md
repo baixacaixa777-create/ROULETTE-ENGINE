@@ -27,6 +27,30 @@
 - Após a confirmação do deploy, o responsável reativou a coleta. O Render registrou um ciclo real completo com 20 rodadas enviadas ao PostgREST, última rodada com 48s, zero lacunas detectadas e sem regressão do checkpoint. `submitted_count` pode incluir duplicatas ignoradas.
 - A persistência real foi exercitada com sucesso; sobrevivência a reinício da aplicação no Supabase production ainda não foi verificada.
 
+## 2026-12-06 — classificação de coluna
+
+- Adicionada a classificação europeia determinística ao modelo: 1–36 pertencem às colunas 1–3; zero não pertence a coluna.
+- Adicionada migration PostgreSQL com `column_no` gerado pelo banco, backfill automático das linhas existentes, check de integridade e índice por mesa/coluna/tempo.
+- Nenhuma estratégia, previsão, recomendação de aposta ou temporizador foi implementado.
+
+## Unreleased — plataforma estatística modular
+
+- Adicionados ColumnMapper, ColumnEngine, PatternAnalyzer, RoundMonitor, RiskEngine e ValidationEngine para estatística exclusivamente descritiva por colunas, com split cronológico e intervalo de Wilson.
+- Adicionados BacktestingEngine e SimulationEngine com callbacks explícitos, sem estratégia padrão; a simulação é somente virtual e preserva perdas e rodadas sem decisão.
+- Adicionados PerformanceTracker e SupabaseSimulationRepository; migration `202612060003` registra runs `virtual_only`, mesa, registros e métricas.
+- Worker publica um relatório descritivo Telegram apenas quando `TELEGRAM_REPORTS_ENABLED=true` e há novas rodadas posteriores ao checkpoint. Default permanece false; credenciais privadas.
+- Adicionado `GET /admin`, protegido por Bearer token (mínimo 32 caracteres), mostrando checkpoint e histórico de simulações quando configurados. `/health`/`/status` permanecem sem dependências externas.
+- Adicionado carregamento cronológico de histórico Supabase e `ColumnResearchService` para análise, backtest e execução virtual auditável sobre resultados persistidos.
+- Dashboard consulta sob demanda a API configurada, mostra idade do resultado observado, análise da janela e resumos das últimas 50 simulações quando disponíveis. A fonte fornece resultados, não estado da janela de apostas.
+- Validação: 30 testes automatizados passaram; migrations 001–003 aplicadas em PostgreSQL 16 isolado; build Docker e smoke `/health`, `/status`, `/admin` (autorizado e sem token) passaram via WSL.
+- Migrations 002/003 foram aplicadas ao Supabase production conforme autorização descrita abaixo. Nenhum secret foi alterado.
+- Escrita/leitura real de simulações ainda não foi exercitada; a tabela production está vazia. Envio Telegram real não foi testado e permanece opt-in.
+- O responsável autorizou exclusivamente migrations 002/003 e dispensou explicitamente o backup prévio, ciente de `backups: []`/PITR desativado.
+- Aplicadas migrations 002/003 no projeto `axlvtntjjsciqgtfitcv` production; migration list confirmou 001–003. Antes: 98 rodadas. Depois: 99 (uma nova coleta durante a janela), zero inconsistências de `column_no`, 3 zeros NULL e 96 números com coluna 1–3.
+- Validado: tabela `simulation_runs`, 4 constraints e índices presentes; RLS ativado em ambas. Não há policies; `service_role` bypassa RLS e privilégios efetivos incluem SELECT/INSERT/UPDATE/DELETE por ACL default do Supabase. Nenhuma alteração adicional de grants foi feita.
+- Deploy Render solicitado após a validação e permanece pendente.
+- CLI dry-run exibiu uma credencial temporária no diagnóstico; o responsável confirmou rotação. O valor não foi retido em documentação.
+
 ## 2026-12-06 — validação 01.1
 
 - Build e execução Docker validados com Docker Engine via Ubuntu WSL; nenhuma ferramenta foi reinstalada no WSL.

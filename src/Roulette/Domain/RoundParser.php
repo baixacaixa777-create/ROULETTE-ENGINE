@@ -7,6 +7,7 @@ namespace RouletteEngine\Roulette\Domain;
 use DateTimeImmutable;
 use DateTimeZone;
 use JsonException;
+use RouletteEngine\Roulette\Statistics\ColumnMapper;
 
 final class RoundParser
 {
@@ -101,6 +102,7 @@ final class RoundParser
         if (!is_int($number) || $number < 0 || $number > 36) {
             throw new InvalidRoundDataException('A roulette outcome number is outside 0..36.');
         }
+        $columnNo = (new ColumnMapper())->map($number);
 
         $expectedColor = $number === 0
             ? 'green'
@@ -152,6 +154,7 @@ final class RoundParser
             $this->requiredString($record, 'id'),
             $tableId,
             $number,
+            $columnNo,
             $color,
             $parity,
             $startedAt,

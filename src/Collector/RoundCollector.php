@@ -22,6 +22,7 @@ final class RoundCollector
         private readonly int $staleAfterSeconds = 180,
         private readonly int $gapThresholdSeconds = 90,
         ?callable $clock = null,
+        private readonly RoundMonitor $monitor = new RoundMonitor(),
     ) {
         $this->clock = $clock !== null
             ? Closure::fromCallable($clock)
@@ -46,6 +47,16 @@ final class RoundCollector
             && $latestIncoming !== null
             && $latestIncoming < $latestStored;
 
+        $alreadyProcessed = [];
+        if ($latestStored !== null) {
+            foreach ($rounds as $round) {
+                if ($round->settledAt <= $latestStored) {
+                    $alreadyProcessed[$round->roundId] = true;
+                }
+            }
+        }
+        $monitorReport = $this->monitor->classify($rounds, $alreadyProcessed, $this->gapThresholdSeconds);
+        $newRounds = $monitorReport['new_rounds'];
         $gaps = $this->detectGaps($rounds, $latestStored);
         $this->repository->persist($rounds, $now);
 
@@ -55,7 +66,10 @@ final class RoundCollector
             $stale,
             $age,
             $sourceBehindCheckpoint,
-            $gaps
+            $gaps,
+            $monitorReport['duplicates'],
+            $newRounds,
+            $rounds
         );
     }
 

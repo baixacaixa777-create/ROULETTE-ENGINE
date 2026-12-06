@@ -9,9 +9,11 @@ use RouletteEngine\Infrastructure\Http\RetryingHttpClient;
 use RouletteEngine\Infrastructure\Http\StreamHttpTransport;
 use RouletteEngine\Persistence\SupabaseRoundRepository;
 use RouletteEngine\Roulette\Domain\RoundParser;
+use RouletteEngine\Roulette\Statistics\ColumnEngine;
 use RouletteEngine\Roulette\Source\EvolutionRoundsClient;
 use RouletteEngine\Support\CollectorConfig;
 use RouletteEngine\Support\Logger;
+use RouletteEngine\Telegram\TelegramService;
 
 $running = true;
 
@@ -66,6 +68,19 @@ $collector = new RoundCollector(
     $config->staleAfterSeconds,
     $config->gapThresholdSeconds
 );
+$telegram = null;
+$telegramEnabled = strtolower(trim(getenv('TELEGRAM_REPORTS_ENABLED') ?: 'false'));
+if (!in_array($telegramEnabled, ['true', 'false', '1', '0', 'yes', 'no'], true)) {
+    Logger::log('error', 'Telegram report setting is invalid; reports remain disabled');
+} elseif (in_array($telegramEnabled, ['true', '1', 'yes'], true)) {
+    $token = trim(getenv('TELEGRAM_BOT_TOKEN') ?: '');
+    $chatId = trim(getenv('TELEGRAM_CHAT_ID') ?: '');
+    if ($token !== '' && $chatId !== '') {
+        $telegram = new TelegramService($httpClient, $token, $chatId);
+    } else {
+        Logger::log('warning', 'Telegram reports requested but credentials are not configured');
+    }
+}
 
 Logger::log('info', 'Collector worker started', [
     'table_id' => $config->tableId,
@@ -81,6 +96,7 @@ while ($running) {
             'latest_age_seconds' => $report->latestAgeSeconds,
             'possible_gap_count' => count($report->gapSeconds),
             'source_behind_checkpoint' => $report->sourceBehindCheckpoint,
+            'duplicate_observation_count' => $report->duplicateCount,
         ];
 
         if ($report->stale) {
@@ -89,6 +105,28 @@ while ($running) {
             Logger::log('warning', 'Collector detected a possible history gap or source regression', $context);
         } else {
             Logger::log('info', 'Collector cycle completed', $context);
+        }
+
+        if ($telegram !== null && $report->newRounds !== []) {
+            $latest = $report->newRounds[array_key_last($report->newRounds)];
+            $analysis = (new ColumnEngine())->analyze($report->observedRounds, count($report->observedRounds));
+            $counts = $analysis['column_counts'];
+            $text = sprintf(
+                "Immersive Roulette — resultado observado\nNúmero: %d | coluna: %s\nSnapshot da fonte: %d rodadas; colunas 1/2/3: %d/%d/%d; zero: %d.\nFrequências descritivas da janela recebida, não probabilidades futuras nem recomendações.",
+                $latest->number,
+                $latest->columnNo === null ? 'nenhuma (zero)' : (string) $latest->columnNo,
+                $analysis['sample_size'],
+                $counts[1],
+                $counts[2],
+                $counts[3],
+                $analysis['zero_count']
+            );
+            try {
+                $telegram->publishReport($text);
+                Logger::log('info', 'Telegram descriptive report published', ['round_count' => count($report->newRounds)]);
+            } catch (Throwable $exception) {
+                Logger::log('error', 'Telegram report publication failed', ['error_type' => get_class($exception)]);
+            }
         }
     } catch (Throwable $exception) {
         $context = ['error_type' => get_class($exception)];

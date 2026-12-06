@@ -1,6 +1,6 @@
 # ROULETTE-ENGINE
 
-Plataforma de coleta e monitoramento estatístico da Immersive Roulette. O coletor usa a URL de dados configurada e persiste somente resultados de rodadas finalizadas da mesa selecionada. Telegram e estratégias de apostas não fazem parte desta etapa.
+Plataforma modular de coleta e pesquisa estatística da Immersive Roulette, exclusivamente sobre colunas. Inclui análise descritiva, backtesting cronológico e avaliação virtual; nunca executa apostas reais nem fornece previsões/recomendações seguras.
 
 ## Requisitos
 
@@ -12,6 +12,7 @@ Plataforma de coleta e monitoramento estatístico da Immersive Roulette. O colet
 
 - `GET /health`: liveness sem chamadas externas.
 - `GET /status`: diagnóstico não sensível.
+- `GET /admin`: dashboard mínimo protegido por `Authorization: Bearer <ADMIN_DASHBOARD_TOKEN>`; requer token forte (mínimo 32 caracteres). Não altera `/health` nem `/status`.
 
 ## Execução local
 
@@ -57,6 +58,18 @@ Supervisor gerencia HTTP, worker de diagnóstico e worker coletor. O coletor per
 2. Para outro projeto, aplique `supabase/migrations/202612060001_create_roulette_rounds.sql` via CLI ou SQL Editor.
 3. Configure `SUPABASE_URL` e `SUPABASE_SERVICE_ROLE_KEY` apenas em ambiente privado (Render Environment ou `.env` local ignorado pelo Git). Aceita chave `sb_secret_...` ou a legada `service_role`; nunca use `sb_publishable`.
 4. Confirme permissões e tabela; só então defina `COLLECTOR_ENABLED=true`.
+
+A migration `202612060002_add_column_no.sql` adiciona `column_no` como coluna gerada do número (1–3); zero não pertence a coluna e fica como `NULL`. Ela também preenche automaticamente os registros existentes.
+
+## Módulos estatísticos e publicação
+
+- `src/Roulette/Statistics/` contém mapeamento de coluna, estatísticas de padrões, risco, validação, backtest e simulação virtual.
+- Backtest e simulação recebem callback de hipótese/decisão explicitamente fornecido pelo chamador; não existe algoritmo padrão que indique uma coluna para apostar. Todos os resultados de avaliação incluem perdas.
+- `202612060003_create_simulation_runs.sql` prepara armazenamento de relatórios virtuais auditáveis. Não foi aplicado ao Supabase production.
+- Relatórios Telegram são desligados por padrão. Para opt-in, configure `TELEGRAM_REPORTS_ENABLED=true`, `TELEGRAM_BOT_TOKEN` e `TELEGRAM_CHAT_ID` em ambiente privado. A mensagem contém apenas observações e frequências da amostra.
+- `ADMIN_DASHBOARD_TOKEN` deve ser configurado como secret privado com pelo menos 32 caracteres; sem ele o dashboard falha fechado.
+
+Frequências históricas não são probabilidades futuras. A fonte conhecida fornece resultados resolvidos, não um estado confirmado da janela de apostas.
 
 Mais detalhes em [docs/DEPLOY.md](docs/DEPLOY.md). A CLI foi executada via `npx` e vinculada ao projeto-ref `axlvtntjjsciqgtfitcv`.
 

@@ -2,13 +2,13 @@
 
 ## Contexto do projeto
 
-ROULETTE-ENGINE é uma plataforma de monitoramento estatístico da Immersive Roulette. A infraestrutura foi publicada no GitHub e, conforme informado pelo responsável, está operacional no Render Free. A Etapa 02 implementa o coletor e a camada Supabase, mas coleta em produção continua desativada até que projeto, migration e credenciais sejam configurados.
+ROULETTE-ENGINE é uma plataforma de pesquisa estatística e monitoramento da Immersive Roulette, com coleta observacional, análise exclusiva de colunas, backtesting cronológico, simulação virtual, relatórios Telegram opcionais e dashboard administrativo protegido. Preservar a infraestrutura operacional Render/Supabase e todas as alterações locais. O responsável autorizou exclusivamente as migrations 002/003 em production, incluindo waiver explícito do backup prévio; ambas foram aplicadas e validadas em 2026-12-06. Nenhuma outra alteração production está autorizada. Nunca executar apostas reais nem alegar capacidade preditiva.
 
 ## Decisões arquiteturais atuais
 
 - PHP 8.3 e Composer; evitar dependências de runtime enquanto a biblioteca padrão for suficiente.
 - Aplicação organizada em `src/Http`, `src/Support`, `src/Infrastructure`, `src/Roulette`, `src/Persistence` e `src/Collector`; `public/` é o único document root.
-- `public/router.php` mantém `/health` e `/status`; não adicionar rotas de negócio sem autorização.
+- `public/router.php` mantém `/health` e `/status`; `/admin` é a exceção autorizada e deve falhar fechado com token Bearer forte.
 - Docker usa imagem oficial PHP CLI Alpine e Supervisor como PID 1, gerenciando HTTP, worker de diagnóstico e coletor.
 - A imagem compila a extensão PHP `pcntl` para permitir que o worker responda a SIGTERM; não presumir que esteja presente em instalações PHP locais.
 - PORT é fornecida pelo ambiente (Render) e possui fallback local; o processo escuta em `0.0.0.0`.
@@ -18,6 +18,11 @@ ROULETTE-ENGINE é uma plataforma de monitoramento estatístico da Immersive Rou
 - O payload de origem inclui um ramo `winners` com identificadores de jogadores e valores; descartar integralmente esse ramo. Nunca persistir nomes/valores de jogadores nem logar payload bruto.
 - PostgreSQL/Supabase via PostgREST é a única persistência de produção. Sem arquivo, SQLite ou fallback local. `round_id` é a chave idempotente.
 - `COLLECTOR_ENABLED=false` por padrão; não ativar antes de aplicar a migration Supabase e configurar segredo/permissões em ambiente privado.
+- Análises e backtests são descritivos/históricos; nunca apresentar frequência observada como probabilidade futura ou recomendação segura.
+- Simulações são exclusivamente virtuais, auditáveis, incluem perdas e usam resultados reais observados; fixtures sintéticas são somente para testes.
+- Telegram é opt-in, envia apenas relatórios observacionais e mantém token/chat em variáveis privadas.
+- Dashboard administrativo deve falhar fechado sem token forte e não expor segredos; `/health` e `/status` permanecem públicos, mínimos e sem dependências externas.
+- Não assumir duração de rodada ou janela de apostas; a API conhecida fornece resultados, não estado confirmado da mesa.
 - Deploy Render é Web Service Docker no plano Free. Não contornar limites da plataforma.
 - Testes automatizados usam o servidor embutido do PHP e não precisam de serviços externos.
 
@@ -58,11 +63,24 @@ ROULETTE-ENGINE é uma plataforma de monitoramento estatístico da Immersive Rou
 - Logger passou a escrever via `php://stdout`/`php://stderr`, pois `STDOUT` e `STDERR` não existem no SAPI do servidor HTTP embutido.
 - Imagem passou a compilar `pcntl`: sem essa extensão o worker era terminado por SIGTERM sem executar o encerramento cooperativo.
 
+## Plataforma estatística — implementação local em andamento
+
+- Escopo mestre autorizado: análise exclusiva de colunas, padrões, backtest walk-forward, simulação virtual auditável, risco/validação, monitoramento, relatórios Telegram opt-in e dashboard protegido.
+- Criados `src/Roulette/Statistics/` e `src/Collector/RoundMonitor.php`; histórico é carregado do Supabase em ordem cronológica por `latestRounds`.
+- `ColumnResearchService` aceita hipótese/decisão via callback, não inclui estratégia padrão, e persiste simulação virtual completa em `simulation_runs`.
+- Migrations `202612060002` (`column_no`) e `202612060003` (`simulation_runs`) foram validadas em PostgreSQL 16 isolado e aplicadas em production após autorização explícita.
+- O responsável autorizou exclusivamente migrations 002/003 e depois explicitamente dispensou backup prévio, ciente de que `backups list` estava vazio e PITR desativado. Aplicadas em production após confirmar projeto `axlvtntjjsciqgtfitcv`, migration 001 existente e 98 rodadas antes. Verificação posterior: 99 rodadas, zero inconsistências de coluna, tabela `simulation_runs` presente, constraints validadas, RLS ligado em ambas. A rodada adicional pode ter sido inserida pelo coletor ativo durante a janela.
+- RLS está sem policies nas duas tabelas. `service_role` tem `BYPASSRLS` e ACL efetiva ampla (SELECT/INSERT/UPDATE/DELETE), conforme defaults Supabase; não foi alterada além das migrations autorizadas. O código de simulações escreve somente INSERT, mas a imutabilidade não é imposta no banco.
+- Durante o diagnóstico `db dump --dry-run`, a CLI exibiu uma credencial temporária de banco; o responsável confirmou que a rotacionou. Não registrar nem repetir qualquer credencial.
+- Telegram segue desligado por padrão; dashboard `/admin` requer token Bearer com mínimo 32 caracteres. Nenhuma credencial nova foi configurada remotamente.
+- Frequências e retorno hipotético são descritivos. Fonte conhecida não fornece estado confirmado da janela de apostas, e nenhum timer/sinal/aposta real foi implementado.
+- Validação local atual: 30 testes automatizados em PHP 8.3, build Docker, migrations 001–003 em PostgreSQL 16 isolado e smoke `/health`/`/status` (200), `/admin` autorizado (200) e sem token (401) passaram via WSL.
+
 ## Regras para próximas sessões
 
-1. Respeitar o escopo explicitamente autorizado; não iniciar a próxima etapa sem confirmação.
+1. Escopo autorizado: ColumnMapper/ColumnEngine, análise estatística, backtesting, simulação virtual, validação, monitoramento, performance auditável, relatórios Telegram e dashboard protegido. Não pedir autorização etapa a etapa.
 2. Não inventar endpoints nem comportamento além do contrato observado da URL fornecida; revalidar mudanças.
-3. Não implementar Telegram, estratégias, previsões ou alegações de assertividade sem autorização explícita.
+3. Não implementar apostas reais, previsões, sinais ou alegações de assertividade. Relatórios Telegram permitidos somente como publicação descritiva opt-in.
 4. Nunca incluir credenciais reais, tokens, URLs privadas ou segredos no repositório, imagens ou logs. Não solicitar que secrets sejam colados na conversa.
 5. Não apresentar fixtures/simulações como resultados reais.
 6. Não introduzir persistência local nem depender do filesystem efêmero do Render.
@@ -72,3 +90,5 @@ ROULETTE-ENGINE é uma plataforma de monitoramento estatístico da Immersive Rou
 10. Executar testes e validações disponíveis; declarar claramente ferramentas/validações indisponíveis.
 11. Manter endpoints de saúde sem informações sensíveis e sem chamadas a dependências externas.
 12. Manter logs estruturados, timestamps e comportamento de encerramento gracioso.
+13. Nunca aplicar migrations nem alterar dados/configuração do Supabase production sem autorização específica; validar migrations em PostgreSQL isolado.
+14. Atualizar este arquivo e `docs/ROADMAP.md` como memória persistente quando o escopo ou estado de implementação mudar.

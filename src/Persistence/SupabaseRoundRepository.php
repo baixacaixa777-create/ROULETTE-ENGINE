@@ -9,6 +9,7 @@ use DateTimeZone;
 use JsonException;
 use RouletteEngine\Infrastructure\Http\RetryingHttpClient;
 use RouletteEngine\Roulette\Domain\Round;
+use RouletteEngine\Roulette\Statistics\ColumnMapper;
 use RuntimeException;
 
 final class SupabaseRoundRepository implements RoundRepository
@@ -78,6 +79,57 @@ final class SupabaseRoundRepository implements RoundRepository
         }
 
         return (new DateTimeImmutable($timestamp))->setTimezone(new DateTimeZone('UTC'));
+    }
+
+    /** @return list<Round> Chronologically ordered historical results. */
+    public function latestRounds(string $tableId, int $limit = 500): array
+    {
+        if ($tableId === '' || $limit < 1 || $limit > 5000) {
+            throw new \InvalidArgumentException('Historical round query parameters are invalid.');
+        }
+        $query = http_build_query([
+            'select' => 'round_id,table_id,number,color,parity,started_at,settled_at',
+            'table_id' => 'eq.' . $tableId,
+            'order' => 'settled_at.desc,round_id.desc',
+            'limit' => (string) $limit,
+        ], '', '&', PHP_QUERY_RFC3986);
+        $response = $this->httpClient->request('GET', $this->restUrl . '?' . $query, $this->headers());
+        try {
+            $rows = json_decode($response->body, true, 512, JSON_THROW_ON_ERROR);
+        } catch (JsonException $exception) {
+            throw new RuntimeException('Supabase returned invalid historical rounds JSON.', 0, $exception);
+        }
+        if (!is_array($rows) || !array_is_list($rows)) {
+            throw new RuntimeException('Supabase returned an unexpected historical rounds shape.');
+        }
+
+        $mapper = new ColumnMapper();
+        $rounds = [];
+        foreach ($rows as $row) {
+            if (!is_array($row)
+                || !is_string($row['round_id'] ?? null)
+                || !is_string($row['table_id'] ?? null)
+                || !is_int($row['number'] ?? null)
+                || !is_string($row['color'] ?? null)
+                || !is_string($row['parity'] ?? null)
+                || !is_string($row['started_at'] ?? null)
+                || !is_string($row['settled_at'] ?? null)
+                || $row['table_id'] !== $tableId) {
+                throw new RuntimeException('Supabase returned an invalid historical round row.');
+            }
+            $rounds[] = new Round(
+                $row['round_id'],
+                $row['table_id'],
+                $row['number'],
+                $mapper->map($row['number']),
+                $row['color'],
+                $row['parity'],
+                (new DateTimeImmutable($row['started_at']))->setTimezone(new DateTimeZone('UTC')),
+                (new DateTimeImmutable($row['settled_at']))->setTimezone(new DateTimeZone('UTC')),
+            );
+        }
+        usort($rounds, static fn (Round $a, Round $b): int => ($a->settledAt <=> $b->settledAt) ?: ($a->roundId <=> $b->roundId));
+        return $rounds;
     }
 
     public function persist(array $rounds, DateTimeImmutable $collectedAt): void

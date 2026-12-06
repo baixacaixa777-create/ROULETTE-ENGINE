@@ -13,6 +13,7 @@ final class Round
         public readonly string $roundId,
         public readonly string $tableId,
         public readonly int $number,
+        public readonly ?int $columnNo,
         public readonly string $color,
         public readonly string $parity,
         public readonly DateTimeImmutable $startedAt,

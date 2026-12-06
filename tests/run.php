@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use RouletteEngine\Collector\RoundCollector;
+use RouletteEngine\Collector\RoundMonitor;
 use RouletteEngine\Infrastructure\Http\HttpException;
 use RouletteEngine\Infrastructure\Http\HttpResponse;
 use RouletteEngine\Infrastructure\Http\HttpTransport;
@@ -10,11 +11,21 @@ use RouletteEngine\Infrastructure\Http\HttpTransportException;
 use RouletteEngine\Infrastructure\Http\RetryingHttpClient;
 use RouletteEngine\Persistence\RoundRepository;
 use RouletteEngine\Persistence\SupabaseRoundRepository;
+use RouletteEngine\Persistence\SupabaseSimulationRepository;
 use RouletteEngine\Roulette\Domain\InvalidRoundDataException;
 use RouletteEngine\Roulette\Domain\Round;
 use RouletteEngine\Roulette\Domain\RoundParser;
 use RouletteEngine\Roulette\Source\EvolutionRoundsClient;
 use RouletteEngine\Roulette\Source\RoundsSource;
+use RouletteEngine\Roulette\Statistics\BacktestingEngine;
+use RouletteEngine\Roulette\Statistics\ColumnEngine;
+use RouletteEngine\Roulette\Statistics\ColumnMapper;
+use RouletteEngine\Roulette\Statistics\PatternAnalyzer;
+use RouletteEngine\Roulette\Statistics\PerformanceTracker;
+use RouletteEngine\Roulette\Statistics\RiskEngine;
+use RouletteEngine\Roulette\Statistics\SimulationEngine;
+use RouletteEngine\Roulette\Statistics\ValidationEngine;
+use RouletteEngine\Telegram\TelegramService;
 
 require dirname(__DIR__) . '/src/bootstrap.php';
 
@@ -174,6 +185,97 @@ $test = static function (string $name, callable $operation) use (&$passed): void
 
 $parser = new RoundParser('configured-table');
 
+$test('column mapper validates European roulette numbers', static function (): void {
+    $mapper = new ColumnMapper();
+    assertSameValue([1, 2, 3, 1, 2, 3, null], array_map(
+        static fn (int $number): ?int => $mapper->map($number),
+        [1, 2, 3, 34, 35, 36, 0]
+    ), 'Column mapping should follow the European roulette layout.');
+    assertThrows(InvalidArgumentException::class, static fn () => $mapper->map(37), 'Out-of-range number must fail.');
+});
+
+$test('round monitor separates new observations from durable IDs and reports gaps', static function () use ($parser): void {
+    $first = fixtureRound('monitor-1', 1, 'red', 'odd', '2026-01-01T00:00:00Z', '2026-01-01T00:00:01Z');
+    $next = fixtureRound('monitor-2', 2, 'black', 'even', '2026-01-01T00:03:00Z', '2026-01-01T00:03:01Z');
+    $result = (new RoundMonitor())->classify([$first, $next], ['monitor-1' => true], 90);
+    assertSameValue(1, count($result['new_rounds']), 'Previously processed round IDs should not be processed again.');
+    assertSameValue(1, $result['duplicates'], 'Monitor should report duplicate observations.');
+    assertSameValue([], $result['gap_seconds'], 'A single new round cannot establish an internal gap.');
+    $gaps = (new RoundMonitor())->classify([$first, $next], [], 90);
+    assertSameValue([180], $gaps['gap_seconds'], 'Monitor should report observed long inter-round intervals.');
+});
+
+$test('Telegram sends a bounded descriptive report', static function (): void {
+    $transport = new QueueTransport([new HttpResponse(200, '{"ok":true}')]);
+    $service = new TelegramService(new RetryingHttpClient($transport, 1, 0), 'test-token', 'test-chat');
+    $service->publishReport('Descriptive fixture report; not a prediction.');
+    $payload = json_decode((string) $transport->calls[0]['body'], true, 512, JSON_THROW_ON_ERROR);
+    assertSameValue('test-chat', $payload['chat_id'], 'Telegram report should target configured chat.');
+    assertTrue(str_contains($payload['text'], 'not a prediction'), 'Telegram content should remain descriptive.');
+});
+
+$test('pattern analysis reports descriptive counts, transitions and streaks', static function () use ($parser): void {
+    $rounds = $parser->parseRecords([
+        fixtureEvent('pattern-1', 1, 'red', 'odd', '2026-01-01T00:00:00Z', '2026-01-01T00:00:01Z'),
+        fixtureEvent('pattern-2', 4, 'black', 'even', '2026-01-01T00:00:02Z', '2026-01-01T00:00:03Z'),
+        fixtureEvent('pattern-0', 0, 'green', 'zero', '2026-01-01T00:00:04Z', '2026-01-01T00:00:05Z'),
+        fixtureEvent('pattern-3', 3, 'red', 'odd', '2026-01-01T00:00:06Z', '2026-01-01T00:00:07Z'),
+    ]);
+    $stats = (new PatternAnalyzer())->analyze($rounds);
+    assertSameValue([1 => 2, 2 => 0, 3 => 1], $stats['column_counts'], 'Counts should exclude zero from columns.');
+    assertSameValue(1, $stats['zero_count'], 'Zero outcomes should be reported separately.');
+    assertSameValue(0, $stats['alternations'], 'A zero interrupts column alternation.');
+    assertSameValue(1, $stats['transitions']['zero']['3'], 'Zero-to-column transitions should be represented.');
+    assertSameValue(4, $stats['maximum_absence_in_sample'][2], 'Never-observed columns should have an absence equal to the window length.');
+    assertTrue(str_contains($stats['interpretation'], 'not future probabilities'), 'Output must not imply prediction.');
+});
+
+$test('risk and validation metrics include losses, drawdown and uncertainty', static function (): void {
+    $risk = (new RiskEngine())->summarize([2, -1, -1, 2]);
+    assertSameValue(2, $risk['net_units'], 'Virtual net outcome must include losses.');
+    assertSameValue(2, $risk['max_drawdown_units'], 'Maximum peak-to-trough drawdown should be tracked.');
+    assertSameValue(2, $risk['losses'], 'Loss count should be tracked.');
+    $validation = new ValidationEngine();
+    assertSameValue([1, 2, 3], $validation->chronologicalSplit([1, 2, 3, 4, 5], 0.6)['training'], 'Split must preserve chronology.');
+    assertTrue($validation->proportionInterval(5, 10)['lower'] < 0.5, 'Wilson interval should express uncertainty.');
+    assertSameValue(null, $validation->proportionInterval(0, 0), 'Empty sample has no interval.');
+    assertSameValue(0.5 - (12 / 37), $validation->compareColumnHitRate(5, 10)['observed_minus_baseline'], 'Validation should compare held-out hit rate to chance baseline.');
+});
+
+$test('backtesting uses only prior history and simulation records every virtual round', static function () use ($parser): void {
+    $events = [];
+    for ($i = 0; $i < 35; $i++) {
+        $number = ($i % 3) + 1;
+        $events[] = fixtureEvent(
+            'backtest-' . $i,
+            $number,
+            $number === 2 ? 'black' : 'red',
+            $number === 2 ? 'even' : 'odd',
+            sprintf('2026-01-01T00:%02d:00Z', $i),
+            sprintf('2026-01-01T00:%02d:01Z', $i)
+        );
+    }
+    $rounds = $parser->parseRecords($events);
+    $trainingSizes = [];
+    $backtest = (new BacktestingEngine())->run($rounds, static function (array $history) use (&$trainingSizes): int {
+        $trainingSizes[] = count($history);
+        return $history[0]->columnNo;
+    }, 30);
+    assertSameValue(5, $backtest['trials'], 'Only the held-out chronological tail should be evaluated.');
+    assertSameValue('walk_forward_expanding_window', $backtest['mode'], 'Backtest should explicitly report its temporal validation scheme.');
+    assertSameValue(30, $backtest['initial_training_rounds'], 'Initial chronological training window should be separated.');
+    assertSameValue(5, $backtest['validation_rounds'], 'Only later observations should be in the validation tail.');
+    assertSameValue(5, count($backtest['records']), 'Backtest should preserve per-round audit records.');
+    assertSameValue([30, 31, 32, 33, 34], $trainingSizes, 'Each decision must see only the strictly prior chronological history.');
+    $simulation = (new SimulationEngine())->run($rounds, static fn (array $history): ?int => 1, 30);
+    assertSameValue(35, count($simulation['records']), 'Simulation should record training/no-trial rounds too.');
+    assertSameValue(5, $simulation['validation_rounds'], 'Simulation should report out-of-sample period size.');
+    assertSameValue('virtual_only', $simulation['mode'], 'Simulation must be explicitly virtual.');
+    assertTrue(in_array(-1, array_column($simulation['records'], 'net_units'), true), 'Simulation must retain losing trials.');
+    assertSameValue(1, (new PerformanceTracker())->summarize([$simulation])['run_count'], 'Virtual simulation history should be auditable.');
+    assertSameValue(35, (new ColumnEngine())->analyze($rounds, 35)['sample_size'], 'Column engine should analyze configured window.');
+});
+
 $test('valid payload parsing, table/status filtering, chronological order', static function () use ($parser): void {
     $pending = fixtureEvent('fixture-pending', 19, 'Red', 'Odd', '2026-01-01T00:00:00Z', '2026-01-01T00:00:50Z', 'configured-table', 'Spinning');
     unset($pending['data']['result']);
@@ -222,6 +324,7 @@ $test('resolved winning number derives omitted color and parity', static functio
     $rounds = $parser->parseRecords([$event]);
 
     assertSameValue(1, count($rounds), 'A resolved event with a valid winning number should be retained.');
+    assertSameValue(2, $rounds[0]->columnNo, 'Number 8 belongs to the second roulette column.');
     assertSameValue('black', $rounds[0]->color, 'Color should be deterministically derived from the number.');
     assertSameValue('even', $rounds[0]->parity, 'Parity should be deterministically derived from the number.');
 });
@@ -234,6 +337,24 @@ $test('zero derives green and zero labels when source labels are omitted', stati
 
     assertSameValue('green', $rounds[0]->color, 'Zero should derive as green.');
     assertSameValue('zero', $rounds[0]->parity, 'Zero should derive as zero parity.');
+    assertSameValue(null, $rounds[0]->columnNo, 'Zero does not belong to a roulette column.');
+});
+
+$test('roulette column is mapped from the winning number', static function () use ($parser): void {
+    $events = [
+        fixtureEvent('fixture-column-one', 1, 'red', 'odd', '2026-01-01T00:00:00Z', '2026-01-01T00:00:50Z'),
+        fixtureEvent('fixture-column-two', 2, 'black', 'even', '2026-01-01T00:01:00Z', '2026-01-01T00:01:50Z'),
+        fixtureEvent('fixture-column-three', 3, 'red', 'odd', '2026-01-01T00:02:00Z', '2026-01-01T00:02:50Z'),
+        fixtureEvent('fixture-column-one-high', 34, 'red', 'even', '2026-01-01T00:03:00Z', '2026-01-01T00:03:50Z'),
+        fixtureEvent('fixture-column-two-high', 35, 'black', 'odd', '2026-01-01T00:04:00Z', '2026-01-01T00:04:50Z'),
+        fixtureEvent('fixture-column-three-high', 36, 'red', 'even', '2026-01-01T00:05:00Z', '2026-01-01T00:05:50Z'),
+    ];
+
+    $rounds = $parser->parseRecords($events);
+    assertSameValue([1, 2, 3, 1, 2, 3], array_map(
+        static fn (Round $round): ?int => $round->columnNo,
+        $rounds
+    ), 'European roulette columns should follow the table layout.');
 });
 
 $test('source None parity label maps to zero only for the zero outcome', static function () use ($parser): void {
@@ -359,12 +480,16 @@ $test('repository survives collector reconstruction and prevents duplicates', st
     $second = fixtureRound('fixture-persist-b', 2, 'black', 'even', '2026-01-01T00:01:00Z', '2026-01-01T00:01:50Z');
     $clock = static fn (): DateTimeImmutable => new DateTimeImmutable('2026-01-01T00:02:00Z');
 
-    (new RoundCollector(new ArrayRoundsSource([$first]), $repository, $first->tableId, 180, 90, $clock))->collectOnce();
-    (new RoundCollector(new ArrayRoundsSource([$first, $second]), $repository, $first->tableId, 180, 90, $clock))->collectOnce();
-    (new RoundCollector(new ArrayRoundsSource([$first, $second]), $repository, $first->tableId, 180, 90, $clock))->collectOnce();
+    $firstReport = (new RoundCollector(new ArrayRoundsSource([$first]), $repository, $first->tableId, 180, 90, $clock))->collectOnce();
+    $secondReport = (new RoundCollector(new ArrayRoundsSource([$first, $second]), $repository, $first->tableId, 180, 90, $clock))->collectOnce();
+    $thirdReport = (new RoundCollector(new ArrayRoundsSource([$first, $second]), $repository, $first->tableId, 180, 90, $clock))->collectOnce();
 
     assertSameValue(2, count($repository->rows), 'Reconstructed collectors should rely on repository IDs for recovery.');
     assertSameValue($second->settledAt, $repository->latestSettledAt($first->tableId), 'Checkpoint should be the latest settled round.');
+    assertSameValue(['fixture-persist-a'], array_map(static fn (Round $round): string => $round->roundId, $firstReport->newRounds), 'First seen result should be new once.');
+    assertSameValue(['fixture-persist-b'], array_map(static fn (Round $round): string => $round->roundId, $secondReport->newRounds), 'Only the newer result should be processed next.');
+    assertSameValue([], $thirdReport->newRounds, 'Repeated source results should not be processed again.');
+    assertSameValue(2, $thirdReport->duplicateCount, 'Already checkpointed observations should be counted.');
 });
 
 $test('Supabase repository sends only sanitized rows and requests duplicate-ignore upsert', static function (): void {
@@ -398,8 +523,9 @@ $test('Supabase repository sends only sanitized rows and requests duplicate-igno
     assertSameValue(
         ['round_id', 'table_id', 'number', 'color', 'parity', 'started_at', 'settled_at', 'collected_at'],
         array_keys($storedFields[0]),
-        'Only approved round fields should be sent to Supabase.'
+        'Only insertable round fields should be sent to Supabase.'
     );
+    assertSameValue(null, $round->columnNo, 'A zero result should have no roulette column.');
     assertTrue(!str_contains((string) $insertCall['body'], 'winner'), 'Player/winner information must never be persisted.');
     assertTrue(str_ends_with($storedFields[0]['settled_at'], 'Z'), 'Timestamps must be serialized in UTC.');
 });
@@ -433,12 +559,75 @@ $test('Supabase checkpoint timestamps are normalized to UTC', static function ()
     assertSameValue('2026-01-01T10:00:00+00:00', $checkpoint?->format('Y-m-d\TH:i:sP'), 'Database checkpoint should normalize to UTC.');
 });
 
+$test('Supabase historical rounds are mapped and returned chronologically', static function (): void {
+    $transport = new QueueTransport([
+        new HttpResponse(200, json_encode([
+            [
+                'round_id' => 'history-2', 'table_id' => 'configured-table', 'number' => 35,
+                'color' => 'black', 'parity' => 'odd', 'started_at' => '2026-01-01T00:01:00Z',
+                'settled_at' => '2026-01-01T00:01:10Z',
+            ],
+            [
+                'round_id' => 'history-1', 'table_id' => 'configured-table', 'number' => 0,
+                'color' => 'green', 'parity' => 'zero', 'started_at' => '2026-01-01T00:00:00Z',
+                'settled_at' => '2026-01-01T00:00:10Z',
+            ],
+        ], JSON_THROW_ON_ERROR)),
+    ]);
+    $repository = new SupabaseRoundRepository(
+        new RetryingHttpClient($transport, 1, 0),
+        'https://project.supabase.co',
+        'sb_secret_test_key'
+    );
+    $history = $repository->latestRounds('configured-table', 100);
+    assertSameValue(['history-1', 'history-2'], array_map(static fn (Round $round): string => $round->roundId, $history), 'Historical results must be chronological.');
+    assertSameValue([null, 2], array_map(static fn (Round $round): ?int => $round->columnNo, $history), 'Database history should derive columns, including zero.');
+    assertTrue(str_contains($transport->calls[0]['url'], 'limit=100'), 'History query should use configured bounds.');
+});
+
+$test('Supabase simulation repository stores complete virtual runs and reads summaries', static function (): void {
+    $transport = new QueueTransport([
+        new HttpResponse(201, ''),
+        new HttpResponse(200, '[{"simulation_id":"sim-test","created_at":"2026-01-01T00:00:00Z","mode":"virtual_only","metrics":{"losses":1}}]'),
+    ]);
+    $repository = new SupabaseSimulationRepository(
+        new RetryingHttpClient($transport, 1, 0),
+        'https://project.supabase.co',
+        'sb_secret_test_key'
+    );
+    $repository->append([
+        'simulation_id' => 'sim-test',
+        'table_id' => 'test-table',
+        'created_at' => '2026-01-01T00:00:00Z',
+        'mode' => 'virtual_only',
+        'records' => [['round_id' => 'fixture-only', 'net_units' => -1]],
+        'metrics' => ['losses' => 1],
+    ]);
+    $rows = $repository->latest();
+    $body = json_decode((string) $transport->calls[0]['body'], true, 512, JSON_THROW_ON_ERROR);
+    assertSameValue('virtual_only', $body[0]['mode'], 'Persisted run must be virtual-only.');
+    assertSameValue(-1, $body[0]['records'][0]['net_units'], 'Audit trail must retain losses.');
+    assertSameValue('sim-test', $rows[0]['simulation_id'], 'Performance summaries should be queryable.');
+    assertTrue(!isset($transport->calls[0]['headers']['Authorization']), 'Opaque secret keys must not be sent as Bearer tokens.');
+});
+
 $test('migration declares uniqueness, integrity constraints, and indexes', static function (): void {
     $migration = file_get_contents(dirname(__DIR__) . '/supabase/migrations/202612060001_create_roulette_rounds.sql');
     assertTrue(is_string($migration), 'Migration must be readable.');
     assertTrue(str_contains($migration, 'round_id text PRIMARY KEY'), 'Round ID must be unique.');
     assertTrue(str_contains($migration, 'number BETWEEN 0 AND 36'), 'Number range must be constrained.');
     assertTrue(str_contains($migration, 'roulette_rounds_table_settled_idx'), 'Chronological lookup index must exist.');
+
+    $columnMigration = file_get_contents(dirname(__DIR__) . '/supabase/migrations/202612060002_add_column_no.sql');
+    assertTrue(is_string($columnMigration), 'Column migration must be readable.');
+    assertTrue(str_contains($columnMigration, 'column_no smallint'), 'Column number must be stored as a small integer.');
+    assertTrue(str_contains($columnMigration, 'GENERATED ALWAYS AS'), 'Column number should be derived by the database from the winning number.');
+    assertTrue(str_contains($columnMigration, 'roulette_rounds_column_integrity'), 'Column must be checked against the winning number.');
+    assertTrue(str_contains($columnMigration, 'roulette_rounds_table_column_settled_idx'), 'Column history lookup should be indexed.');
+    $simulationMigration = file_get_contents(dirname(__DIR__) . '/supabase/migrations/202612060003_create_simulation_runs.sql');
+    assertTrue(is_string($simulationMigration), 'Simulation migration must be readable.');
+    assertTrue(str_contains($simulationMigration, "CHECK (mode = 'virtual_only')"), 'Only virtual simulations may be persisted.');
+    assertTrue(str_contains($simulationMigration, 'jsonb_typeof(records) = \'array\''), 'Audit records must be stored as a JSON array.');
 });
 
 $test('collector is disabled when no enable flag is configured', static function (): void {

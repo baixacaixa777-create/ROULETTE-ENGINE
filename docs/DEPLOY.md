@@ -2,13 +2,13 @@
 
 ## Supabase/PostgreSQL
 
-1. Projeto Supabase production `axlvtntjjsciqgtfitcv` está vinculado à CLI via `npx`; `supabase/migrations/202612060001_create_roulette_rounds.sql` já foi aplicado com `db push --remote`.
-2. `migration list --remote` confirmou a migration `202612060001` no ambiente remoto. A aplicação em PostgreSQL de teste validou checks e idempotência; não foi feito upsert de rodada real no Supabase.
-4. Em **Project Settings → API Keys**, use a chave secreta `sb_secret_...` (recomendada) ou a chave legada `service_role`. Não use `sb_publishable_...`. A chave de servidor tem privilégios elevados: não a coloque em `.env.example`, SQL público, logs, Git ou conversa.
-5. Configure em ambiente privado:
+1. Supabase production `axlvtntjjsciqgtfitcv` já tem a migration `202612060001_create_roulette_rounds.sql`; um ciclo real PostgREST foi confirmado anteriormente no Render.
+2. Migrations `202612060002_add_column_no.sql` e `202612060003_create_simulation_runs.sql` foram aplicadas em production em 2026-12-06 após autorização explícita do responsável, incluindo waiver do backup prévio. `migration list --remote` confirmou 001–003.
+3. Em **Project Settings → API Keys**, use a chave secreta `sb_secret_...` (recomendada) ou a chave legada `service_role`. Não use `sb_publishable_...`. A chave de servidor tem privilégios elevados: não a coloque em `.env.example`, SQL público, logs, Git ou conversa.
+4. Configure em ambiente privado:
    - `SUPABASE_URL=https://<project-ref>.supabase.co`
    - `SUPABASE_SERVICE_ROLE_KEY=<secret>`
-6. Mantenha `COLLECTOR_ENABLED=false` até a migration, chave e acesso PostgREST estarem verificados. Depois habilite explicitamente.
+5. O Render foi configurado anteriormente com o coletor habilitado por autorização do responsável. `render.yaml` mantém default false. Não altere configuração de production como parte desta implementação.
 
 O coletor usa a interface REST do Supabase/PostgREST; não precisa de conexão direta PDO nem persistência local. A CLI foi executada via `npx --yes supabase@latest`; o `.temp` gerado pela CLI é ignorado pelo Git.
 
@@ -21,20 +21,22 @@ supabase link --project-ref axlvtntjjsciqgtfitcv
 supabase db push
 ```
 
-Na máquina atual, a migration já está aplicada em production. Antes de futuras alterações remotas, revise o plano de `npx --yes supabase@latest db push --remote --dry-run`.
+O responsável dispensou explicitamente backup prévio. No momento da aplicação não havia backup físico/PITR; `backups list --remote` estava vazio. Não aplique outras migrations production sem autorização específica.
 
 ## Variáveis do coletor
 
-`COLLECTOR_ENABLED`, `ROULETTE_API_URL`, `ROULETTE_TABLE_ID`, `COLLECTOR_INTERVAL_SECONDS`, `API_TIMEOUT_SECONDS`, `COLLECTOR_STALE_AFTER_SECONDS`, `COLLECTOR_GAP_THRESHOLD_SECONDS`, `SUPABASE_URL` e `SUPABASE_SERVICE_ROLE_KEY` estão listadas em `.env.example`. O intervalo padrão e mínimo aceito é 60 segundos; não foi encontrado limite público de chamadas do proxy, portanto ajuste de acordo com autorização/limites do provedor.
+`COLLECTOR_ENABLED`, `ROULETTE_API_URL`, `ROULETTE_TABLE_ID`, `COLLECTOR_INTERVAL_SECONDS`, `API_TIMEOUT_SECONDS`, `COLLECTOR_STALE_AFTER_SECONDS`, `COLLECTOR_GAP_THRESHOLD_SECONDS`, `ANALYSIS_WINDOW_SIZE`, `SUPABASE_URL` e `SUPABASE_SERVICE_ROLE_KEY` estão listadas em `.env.example`. O intervalo padrão e mínimo aceito é 60 segundos; não foi encontrado limite público de chamadas do proxy, portanto ajuste de acordo com autorização/limites do provedor.
+
+`TELEGRAM_REPORTS_ENABLED=false`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` e `ADMIN_DASHBOARD_TOKEN` são opcionais e estão no modelo. Nunca habilite/publice valores reais em arquivos versionados. O dashboard exige token privado forte (32+ caracteres).
 
 ## Render
 
 1. Publique a branch `main` e conecte o repositório via **New + → Blueprint**.
 2. Revise `render.yaml`; o serviço mantém Docker Free, `healthCheckPath: /health` e `COLLECTOR_ENABLED=false`.
 3. `SUPABASE_URL` está no Blueprint. Configure `SUPABASE_SERVICE_ROLE_KEY` no ambiente privado do serviço com `sb_secret_...` ou a chave legada `service_role`. A chave publishable `sb_publishable` não substitui a credencial de servidor; nunca coloque a chave secreta em commit/chat.
-4. O commit `640134b` foi enviado à branch `main`; confirme no Dashboard Render se a nova revisão terminou o deploy. Render CLI não está disponível para validar a revisão de forma automatizada.
-5. Mantenha `COLLECTOR_ENABLED=false` até inserir a chave secreta e validar acesso PostgREST. Só então habilite explicitamente, faça deploy/restart e confirme logs de coleta sem dados sensíveis.
-6. Verifique `/health`, `/status` e os logs estruturados. A API de health não verifica Supabase e continua retornando sem dependências externas.
+4. Revisões anteriores confirmaram o deploy `6fc560f` e um ciclo PostgREST completo; validação automática da revisão não está disponível sem Render CLI.
+5. Novas variáveis Telegram/admin permanecem opt-in e não foram configuradas no serviço. Não alterar secrets nem ativar relatórios sem ação privada do responsável.
+6. `/health` e `/status` continuam sem chamadas Supabase/API. `/admin` exige `Authorization: Bearer <ADMIN_DASHBOARD_TOKEN>`.
 
 Render Free pode suspender a aplicação e não garante frequência contínua. O worker não tenta impedir suspensão. Se a interrupção exceder a janela recente que a fonte fornece, a lacuna será sinalizada quando detectável, mas o endpoint observado não oferece paginação histórica confirmada.
 

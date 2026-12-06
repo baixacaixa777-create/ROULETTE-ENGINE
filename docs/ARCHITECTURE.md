@@ -7,9 +7,11 @@ public/router.php                         Front controller; mantém /health e /s
 src/Http/                                 Respostas e controladores HTTP
 src/Infrastructure/Http/                 Transporte HTTP, timeout e retry/backoff
 src/Roulette/Domain/                      Modelo e validação estrita de rodadas
+src/Roulette/Statistics/                  ColumnMapper, padrões, risco, validação, backtest e simulação
 src/Roulette/Source/                      Cliente para a fonte configurada
 src/Persistence/                          Repositório Supabase via PostgREST
-src/Collector/                            Coleta, frescor e detecção heurística de lacunas
+src/Collector/                            Coleta, monitoramento de IDs, frescor e lacunas heurísticas
+src/Telegram/                              Publicação de relatórios observacionais opt-in
 bin/collector-worker.php                  Worker de coleta supervisionado
 bin/diagnostic-worker.php                 Worker de diagnóstico existente
 supabase/migrations/                      Migration SQL PostgreSQL/Supabase
@@ -34,14 +36,32 @@ Um snapshot posterior continha eventos de número zero com cor `Green` e tipo `N
 1. O worker consulta a fonte no intervalo configurado, com timeout e retry limitado para falhas de transporte, HTTP 408/429 e 5xx; o atraso entre tentativas cresce exponencialmente e respeita `Retry-After` numérico.
 2. A resposta deve ser JSON array. Apenas registros `Resolved` da mesa configurada são considerados.
 3. Número (0–36) é obrigatório. Cor europeia e paridade são derivadas deterministicamente quando ausentes; valores fornecidos são validados em conjunto. Para zero, `None` da fonte é normalizado para `zero`; outras inconsistências rejeitam a resposta sem persistência.
-4. As rodadas são ordenadas cronologicamente e timestamps são normalizados para UTC.
-5. O coletor compara timestamps recebidos ao checkpoint PostgreSQL e detecta resposta antiga, regressão da fonte e intervalos acima do limiar configurado.
-6. O repositório envia somente os campos permitidos ao Supabase REST (`/rest/v1/roulette_rounds`), com `round_id` como conflito único e `ignore-duplicates`. Uma nova inicialização relê o checkpoint e repete com segurança o lote recente.
+4. A coluna europeia é derivada como `((number - 1) % 3) + 1` para 1–36; zero não pertence a coluna (`null`). O PostgreSQL a persiste como coluna gerada `column_no`, inclusive para linhas históricas.
+5. As rodadas são ordenadas cronologicamente e timestamps são normalizados para UTC.
+6. O coletor compara timestamps recebidos ao checkpoint PostgreSQL e detecta resposta antiga, regressão da fonte e intervalos acima do limiar configurado.
+7. O repositório envia somente os campos permitidos ao Supabase REST (`/rest/v1/roulette_rounds`), com `round_id` como conflito único e `ignore-duplicates`. Uma nova inicialização relê o checkpoint e repete com segurança o lote recente.
+8. `RoundMonitor` compara IDs conhecidos no lote e checkpoint temporal; gaps são heurísticos, pois a fonte não garante paginação completa.
 
 Não existe fallback em arquivo ou dados sintéticos. Falhas deixam o banco inalterado e são registradas sem payload, URLs completas ou segredos.
 
 ## Banco e segurança
 
-O PostgreSQL/Supabase é a persistência durável. `round_id` é chave primária; índices apoiam checkpoint por mesa/tempo e consultas por coleta. A migration habilita RLS sem políticas públicas e concede SELECT/INSERT ao papel `service_role`; a chave correspondente fica exclusivamente em variável de ambiente privada.
+O PostgreSQL/Supabase é a persistência durável. `round_id` é chave primária; índices apoiam checkpoint por mesa/tempo, consultas por coleta e histórico por coluna. Migration 002 cria `column_no` como coluna gerada do número; migration 003 cria armazenamento de simulações virtuais. Ambas foram aplicadas em production após autorização específica. RLS está habilitado e não há policies. A role `service_role` possui `BYPASSRLS` e a ACL efetiva permite SELECT/INSERT/UPDATE/DELETE por defaults Supabase; a credencial fica exclusivamente privada. A aplicação de simulação só usa INSERT, mas o banco não impõe imutabilidade contra essa role.
+
+A classificação por coluna é um atributo descritivo do resultado. Não implementa estratégia, probabilidade preditiva, recomendação de aposta nem temporizador da janela de apostas.
+
+## Estatística, backtest e simulação
+
+- `ColumnEngine` agrega uma janela configurável de resultados resolvidos; `PatternAnalyzer` calcula contagens, frequências observadas, streaks, alternâncias entre colunas não-zero, ausências finais/máximas e matriz de transições. Zero é separado das três colunas.
+- `ValidationEngine` faz split cronológico e intervalo de Wilson; baseline nominal de hit em coluna é `12/37` (roleta europeia single-zero), como comparação teórica, não previsão.
+- `BacktestingEngine` usa walk-forward com janela de treino inicial e validação expansiva cronológica. A callback recebe somente histórico anterior; nenhum modelo/estratégia é embutido. `SimulationEngine` aplica a mesma separação e registra cada rodada, inclusive sem decisão e perdas. Retorno virtual de uma unidade em coluna é +2 se acerta e −1 se erra, inclusive zero.
+- `RiskEngine` informa net units, retorno sobre stake, média, variância, perdas, ganhos e drawdown. Métricas são amostrais e não garantem desempenho futuro.
+- `PerformanceTracker` valida execuções `virtual_only`; `SupabaseSimulationRepository` grava relatório completo na tabela prevista pela migration 003. Não há gerador automático de hipóteses nem tarefa de simulação agendada.
+
+## Telegram e dashboard
+
+- `TELEGRAM_REPORTS_ENABLED=false` por padrão. Quando opt-in com token/chat privados, o worker publica um resumo quando identifica resultado posterior ao checkpoint. Não há comandos Telegram, apostas ou recomendações; falha é registrada sem mensagem/segredo.
+- `GET /admin` exige Bearer token de ao menos 32 caracteres via `ADMIN_DASHBOARD_TOKEN`; sem configuração/autorização responde 401. Exibe configuração e tenta ler checkpoint do banco, sem expor credenciais.
+- A cada acesso autenticado, o dashboard consulta a mesma URL de resultados configurada, e mostra disponibilidade/idade da última observação; também lê análise da janela `ANALYSIS_WINDOW_SIZE`, checkpoint e até 50 resumos de simulação, se migration 003 estiver instalada. `/health` e `/status` continuam sem dependências externas.
 
 O coletor é desativado por padrão (`COLLECTOR_ENABLED=false`). `/health` e `/status` continuam sem dependências externas. Render Free pode suspender serviços e não promete polling contínuo; não há mecanismos para contornar isso.

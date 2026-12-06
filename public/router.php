@@ -5,7 +5,14 @@ declare(strict_types=1);
 require dirname(__DIR__) . '/src/bootstrap.php';
 
 use RouletteEngine\Http\HealthController;
+use RouletteEngine\Http\AdminDashboardController;
 use RouletteEngine\Http\Response;
+use RouletteEngine\Infrastructure\Http\RetryingHttpClient;
+use RouletteEngine\Infrastructure\Http\StreamHttpTransport;
+use RouletteEngine\Persistence\SupabaseRoundRepository;
+use RouletteEngine\Persistence\SupabaseSimulationRepository;
+use RouletteEngine\Roulette\Domain\RoundParser;
+use RouletteEngine\Roulette\Source\EvolutionRoundsClient;
 use RouletteEngine\Support\Logger;
 
 $method = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
@@ -26,6 +33,54 @@ if ($path === '/health') {
 
 if ($path === '/status') {
     $controller->status();
+    return;
+}
+
+if ($path === '/admin') {
+    $repository = null;
+    $simulationRepository = null;
+    $source = null;
+    $supabaseUrl = getenv('SUPABASE_URL') ?: '';
+    $supabaseKey = getenv('SUPABASE_SERVICE_ROLE_KEY') ?: '';
+    $tableId = getenv('ROULETTE_TABLE_ID') ?: '';
+    $apiUrl = getenv('ROULETTE_API_URL') ?: '';
+    $timeout = (int) (getenv('API_TIMEOUT_SECONDS') ?: 10);
+    if ($tableId !== '' && $apiUrl !== '') {
+        try {
+            $source = new EvolutionRoundsClient(
+                new RetryingHttpClient(new StreamHttpTransport($timeout)),
+                $apiUrl,
+                new RoundParser($tableId),
+            );
+        } catch (Throwable) {
+            $source = null;
+        }
+    }
+    if ($supabaseUrl !== '' && $supabaseKey !== '' && $tableId !== '') {
+        try {
+            $repository = new SupabaseRoundRepository(
+                new RetryingHttpClient(new StreamHttpTransport($timeout)),
+                $supabaseUrl,
+                $supabaseKey,
+            );
+            $simulationRepository = new SupabaseSimulationRepository(
+                new RetryingHttpClient(new StreamHttpTransport($timeout)),
+                $supabaseUrl,
+                $supabaseKey,
+            );
+        } catch (Throwable) {
+            $repository = null;
+            $simulationRepository = null;
+        }
+    }
+    (new AdminDashboardController(
+        getenv('ADMIN_DASHBOARD_TOKEN') ?: '',
+        $repository,
+        $simulationRepository,
+        $source,
+        $tableId
+    ))
+        ->show($_SERVER['HTTP_AUTHORIZATION'] ?? null);
     return;
 }
 

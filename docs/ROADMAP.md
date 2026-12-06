@@ -1,6 +1,6 @@
 # Roadmap
 
-Este roadmap registra trabalho autorizado e pendências; não autoriza iniciar etapas futuras.
+Escopo autorizado pelo responsável: implementar plataforma estatística modular, backtests, simulações exclusivamente virtuais, relatórios Telegram descritivos e dashboard administrativo protegido. Preservar serviços existentes. Não executar apostas reais, não alegar capacidade preditiva e não alterar banco Supabase production. Este documento é a memória persistente do estado/pendências.
 
 ## Etapa 01 — infraestrutura
 
@@ -30,6 +30,7 @@ Este roadmap registra trabalho autorizado e pendências; não autoriza iniciar e
 - [x] Validar uma consulta/upsert PostgREST real com o coletor
 - [x] Habilitar `COLLECTOR_ENABLED=true` e observar um ciclo real, por autorização do responsável
 - [ ] Verificar recuperação após reinício da aplicação com Supabase
+- [x] Implementar e aplicar migration `column_no` em production (autorização específica registrada abaixo)
 
 ## Observações da fonte — 2026-12-06
 
@@ -47,8 +48,37 @@ Este roadmap registra trabalho autorizado e pendências; não autoriza iniciar e
 - Log de produção confirmou um ciclo completo: `fetched_count=20`, `submitted_count=20`, `latest_age_seconds=48`, `possible_gap_count=0`, `source_behind_checkpoint=false`. Por `ignore-duplicates`, o contador enviado não equivale a novas linhas.
 - O Render implantou o commit `6fc560f`; coleta estava ativa após o deploy confirmado.
 
-## Etapas futuras (exigem autorização)
+## Plataforma estatística autorizada
 
-- Telegram Bot API.
-- Estratégias, previsões ou recomendações.
-- Outros endpoints, fontes, dashboards ou alertas não autorizados.
+- [x] ColumnMapper, ColumnEngine e PatternAnalyzer: colunas, frequências observadas, streaks, alternâncias, ausências finais e transições.
+- [x] RiskEngine: retorno líquido virtual, perdas/ganhos, variância e drawdown; zero tratado como perda em coluna.
+- [x] ValidationEngine: split cronológico, intervalo Wilson e baseline teórico `12/37`, não preditivo.
+- [x] BacktestingEngine: walk-forward cronológico com treino inicial e validação expansiva; callback vê apenas histórico anterior, sem hipótese padrão.
+- [x] SimulationEngine/PerformanceTracker: exclusivamente virtual, com perdas e registro de rodadas sem decisão.
+- [x] RoundMonitor: IDs repetidos, checkpoint temporal e gaps heurísticos.
+- [x] Telegram: relatório observacional opt-in no worker; desativado por padrão.
+- [x] AdminDashboard mínimo protegido por Bearer token forte; `/health` e `/status` inalterados.
+- [x] Migration local de `column_no` e migration 003 para trilha de simulação virtual.
+- [x] Aplicar exclusivamente migrations 002/003 no Supabase production — autorização explícita, incluindo waiver do backup prévio.
+- [x] Mostrar análise da janela configurável e resumos das últimas 50 simulações no dashboard, quando a migration 003 existir.
+- [x] Consultar sob demanda a API de resultados configurada no dashboard protegido; sem polling adicional e sem adicionar endpoint de origem.
+- [ ] Configurar Telegram e token do dashboard no Render, somente por ação privada do responsável.
+- [ ] Testar entrega Telegram real após configuração privada; a suíte usa transporte falso e nenhum token foi fornecido/configurado.
+- Validação local desta implementação: 30 casos automatizados aprovados em PHP 8.3; migrations 001–003 aplicadas em PostgreSQL 16 descartável; build Docker e smoke `/health`, `/status`, `/admin` autorizado/401 passaram via WSL.
+- Destino confirmado: projeto `axlvtntjjsciqgtfitcv`, production. Antes da execução: migration 001 presente e 98 linhas em `roulette_rounds`. Aplicadas exclusivamente 002/003; `migration list --remote` confirmou 001, 002 e 003.
+- Após aplicação: 99 linhas em `roulette_rounds` (uma nova linha durante a janela de coleta), `column_mismatch_count=0`, 3 zeros com coluna NULL, 96 resultados 1–36 com coluna válida; coluna gerada STORED, constraint validada e índice presente.
+- `simulation_runs` existe, está com RLS ativado, possui 4 constraints validadas e índice. A tabela está vazia no momento da verificação.
+- Backup físico/PITR não existia (`backups: []`, `pitr_enabled=false`); responsável dispensou explicitamente a condição de backup, ciente do risco.
+- Não há policies RLS. `service_role` bypassa RLS e ACL efetiva permite SELECT/INSERT/UPDATE/DELETE em ambas as tabelas por defaults Supabase. As migrations concedem explicitamente SELECT/INSERT, mas não revogam privilégios default; não foi feita mutação adicional de grants.
+- O responsável solicitou deploy Render após a validação; deploy ainda pendente nesta etapa.
+- O usuário confirmou a rotação da credencial temporária exibida pelo comando dry-run. Não repetir nem registrar credenciais.
+- A fonte observada informa resultados, não estado confirmado de abertura/fechamento de apostas. Não assumir timer ou duração fixa.
+- Backtest/simulação recebem callback de decisão do chamador; não há recomendação embutida.
+- Resultados analisados são observados da fonte; fixtures não são resultados reais. A janela observada é recente e não garante histórico completo.
+
+## Limites operacionais permanentes
+
+- Apostas reais, execução automatizada, sinais e recomendações não fazem parte do escopo.
+- Frequência histórica não é probabilidade futura; não fabricar assertividade nem apresentar fixtures como observações reais.
+- Migrations de produção, credenciais, permissões externas e configuração de secrets exigem ação privada e autorização específica do responsável.
+- Validar SQL somente em PostgreSQL isolado e documentar pendência de aplicação remota.
