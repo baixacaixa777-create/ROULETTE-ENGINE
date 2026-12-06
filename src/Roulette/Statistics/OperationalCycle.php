@@ -31,6 +31,7 @@ final class OperationalCycle
                 } else {
                     $state['pending']['stage'] = 'awaiting_g1';
                     $canProject = false;
+                    $events[] = ['type' => 'g1_pending', 'round' => $round, 'pending' => $state['pending']];
                 }
             } elseif ($column !== null && in_array($column, $risk, true)) {
                 $state['wins_g1']++;
@@ -52,14 +53,15 @@ final class OperationalCycle
         $valid = array_values(array_unique($valid));
         if ($canProject) {
             $state['pending'] = $valid === [] ? null : [
-            'based_on_round_id' => $round->roundId,
-            'risk_columns' => [$valid[0]],
-            'double_columns' => array_slice($valid, 0, 2),
-            'stage' => 'awaiting_direct',
+                'based_on_round_id' => $round->roundId,
+                'based_on_number' => $round->number,
+                'risk_columns' => [$valid[0]],
+                'double_columns' => array_slice($valid, 0, 2),
+                'stage' => 'awaiting_direct',
             ];
         }
         $state['last_processed_round_id'] = $round->roundId;
-        $state['last_settled_at'] = $round->settledAt->format(DATE_ATOM);
+        $state['last_settled_at'] = $round->settledAt->format('Y-m-d\TH:i:s.uP');
         $state['last_result'] = ['number' => $round->number, 'column' => $column];
 
         if ($canProject && $state['pending'] !== null) {
@@ -92,6 +94,12 @@ final class OperationalCycle
         }
         foreach (['wins_direct', 'wins_g1', 'losses', 'streak'] as $counter) {
             $state[$counter] = max(0, (int) $state[$counter]);
+        }
+        if (is_array($state['pending'])
+            && !is_int($state['pending']['based_on_number'] ?? null)
+            && is_array($state['last_result'] ?? null)
+            && is_int($state['last_result']['number'] ?? null)) {
+            $state['pending']['based_on_number'] = $state['last_result']['number'];
         }
         return $state;
     }

@@ -111,5 +111,7 @@ Escopo autorizado pelo responsável: plataforma estatística modular, backtests,
 - [x] Templates operacionais para resultado observado, projeção CORVO, WIN DIRETO, WIN G1, RED e relatório acumulado.
 - [x] Máquina de estados pura: mantém a entrada pendente até o acerto direto, tentativa G1 ou RED; preserva totais acumulados e zera apenas a sequência após RED.
 - [x] Snapshots append-only filtrados em `simulation_runs`, sem migration nova e sem alterações em variáveis do Render.
-- [x] Projeção do worker usa ranking de frequência das últimas 20 rodadas consolidadas e inclui rodada-base; é uma heurística histórica, não uma garantia de probabilidade superior.
+- [x] Projeção do worker usa ranking de frequência das últimas 20 rodadas consolidadas e informa o número-gatilho; é uma heurística histórica, não uma garantia de probabilidade superior.
+- [x] Mensagem de projeção substitui ID da rodada por número-gatilho. Backlog é processado para manter o estado, mas não despeja mensagens de rodadas antigas.
+- [x] Telemetria separa idade dos dados da duração de GET/parser para diagnosticar fonte atrasada versus consulta lenta.
 - [ ] Validar mensagens ponta a ponta no Render/Telegram após o próximo deploy.

@@ -287,10 +287,12 @@ $test('operational cycle persists through direct, G1, and RED transitions', stat
     assertSameValue([2], $state['pending']['risk_columns'], 'Projection stores the risk selection.');
     assertSameValue([2, 3], $state['pending']['double_columns'], 'Projection stores the double selection.');
 
+    unset($state['pending']['based_on_number']);
     $miss = fixtureRound('cycle-miss', 3, 'red', 'odd', '2026-01-01T00:00:02Z', '2026-01-01T00:00:03Z');
     $transition = $cycle->advance($state, $miss, [1, 2, 3]);
     $state = $transition['state'];
     assertSameValue('awaiting_g1', $state['pending']['stage'], 'First miss must keep the pending cycle open for G1.');
+    assertSameValue(1, $state['pending']['based_on_number'], 'Legacy persisted cycle state recovers its trigger number.');
     assertSameValue(false, in_array('projection', array_column($transition['events'], 'type'), true), 'Do not replace an unresolved entry.');
 
     $g1 = fixtureRound('cycle-g1', 5, 'red', 'odd', '2026-01-01T00:00:04Z', '2026-01-01T00:00:05Z');
@@ -310,10 +312,11 @@ $test('operational cycle persists through direct, G1, and RED transitions', stat
 
 $test('operational Telegram templates use the requested CORVO messages', static function (): void {
     $formatter = new TelegramFormatter();
-    $projection = $formatter->corvoProjection('round-123', [2], [2, 3]);
+    $projection = $formatter->corvoProjection(17, [2], [2, 3]);
     assertTrue(str_contains($projection, '🔎 <b>PROJEÇÃO DO CORVO</b>'), 'Projection uses the requested title.');
     assertTrue(str_contains($projection, 'Modo Duplo: <b>2 + 3</b>'), 'Projection prints both double columns.');
     assertTrue(str_contains($projection, 'Modo Risco: <b>2</b>'), 'Projection prints the risk column.');
+    assertTrue(str_contains($projection, 'Entrada após: <b>17</b>'), 'Projection shows the trigger number instead of its round ID.');
     assertTrue(str_contains($formatter->corvoDirectWin(5, 2, 4), 'WIN DIRETO'), 'Direct-win template is available.');
     assertTrue(str_contains($formatter->corvoG1Win(5, 2, 4), 'WIN G1'), 'G1 template is available.');
     assertTrue(str_contains($formatter->corvoRed(), 'Encerrando ciclo'), 'RED template is available.');

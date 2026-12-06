@@ -31,7 +31,9 @@ final class RoundCollector
 
     public function collectOnce(): CollectionReport
     {
+        $fetchStartedAt = hrtime(true);
         $rounds = $this->source->fetch();
+        $fetchDurationMilliseconds = (int) round((hrtime(true) - $fetchStartedAt) / 1_000_000);
         usort($rounds, static function (Round $left, Round $right): int {
             return ($left->settledAt <=> $right->settledAt)
                 ?: ($left->roundId <=> $right->roundId);
@@ -69,7 +71,8 @@ final class RoundCollector
             $gaps,
             $monitorReport['duplicates'],
             $newRounds,
-            $rounds
+            $rounds,
+            $fetchDurationMilliseconds
         );
     }
 

@@ -38,7 +38,7 @@ final class TelegramFormatter
         );
     }
 
-    public function corvoProjection(string $basedOnRoundId, array $riskColumns, array $doubleColumns): string
+    public function corvoProjection(int $triggerNumber, array $riskColumns, array $doubleColumns): string
     {
         return $this->frame(
             '🔎 <b>PROJEÇÃO DO CORVO</b>',
@@ -47,7 +47,7 @@ final class TelegramFormatter
             '⚠️ Modo Risco: <b>' . self::columns($riskColumns) . '</b>' . "\n\n" .
             '🎲 PROTEÇÃO até G1' . "\n" .
             '⏳ Aguardando próximo resultado...' . "\n\n" .
-            'Base: rodada ' . self::escape($basedOnRoundId),
+            'Entrada após: <b>' . $triggerNumber . '</b>',
             'Nada passa despercebido. 18+ | Jogue com responsabilidade.'
         );
     }

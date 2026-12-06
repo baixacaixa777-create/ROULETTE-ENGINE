@@ -20,6 +20,8 @@ Plataforma modular de coleta e pesquisa estatística da Immersive Roulette, excl
 - O worker publica resultado observado e uma projeção operacional baseada na frequência das últimas 20 rodadas consolidadas.
 - A projeção registra MODO RISCO (uma coluna), MODO DUPLO (duas colunas) e a rodada-base. O resultado é conferido somente quando a API entrega uma nova rodada resolvida.
 - O ciclo acompanha WIN DIRETO, uma tentativa G1 e RED. Após RED publica o relatório acumulado e zera somente a sequência atual de WINs.
+- A projeção informa o número-gatilho como “Entrada após”; se várias rodadas chegarem no mesmo ciclo do worker, somente a rodada mais recente gera mensagens. Rodadas intermediárias atualizam o estado sem despejar notificações antigas.
+- Os logs incluem idade da última rodada da API e duração do GET/parser (`latest_age_seconds` e `api_fetch_duration_ms`) para separar atraso da fonte de demora de consulta.
 - Estado acumulado e snapshots são append-only em `simulation_runs`; reiniciar o worker não limpa contadores nem repete mensagens já reivindicadas.
 - A frequência histórica é uma heurística descritiva, não uma probabilidade superior garantida nem promessa de acerto.
 

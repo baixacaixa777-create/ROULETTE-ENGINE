@@ -5,6 +5,8 @@
 - Substitui o cartão genérico de pesquisa do worker por resultado observado, projeção operacional com rodada-base, WIN DIRETO, WIN G1, RED e relatório acumulado.
 - Persiste snapshots de estado append-only em `simulation_runs`; sequência e totais sobrevivem a reinícios sem migration adicional.
 - A seleção da projeção usa a frequência das 20 rodadas observadas anteriores; a mensagem não apresenta esse ranking como garantia de acerto.
+- A projeção exibe “Entrada após” com o número-gatilho. Se o worker acumular várias rodadas, processa os estados em ordem, mas só publica mensagens da rodada mais recente.
+- Logs registram idade da última rodada e latência da consulta/parsing da API.
 
 ## Unreleased — CORVO IA V3
 

@@ -19,6 +19,7 @@ final class CollectionReport
         public readonly int $duplicateCount = 0,
         public readonly array $newRounds = [],
         public readonly array $observedRounds = [],
+        public readonly int $fetchDurationMilliseconds = 0,
     ) {
     }
 }

@@ -221,6 +221,8 @@ while ($running) {
         $context = [
             'fetched_count' => $report->fetchedCount,
             'submitted_count' => $report->submittedCount,
+            'new_round_count' => count($report->newRounds),
+            'api_fetch_duration_ms' => $report->fetchDurationMilliseconds,
             'latest_age_seconds' => $report->latestAgeSeconds,
             'possible_gap_count' => count($report->gapSeconds),
             'source_behind_checkpoint' => $report->sourceBehindCheckpoint,
@@ -285,22 +287,25 @@ while ($running) {
                     $initialized = $operationalCycle->advance(OperationalCycle::empty(), $baseRound, $ranked);
                     $cycleState = $initialized['state'];
                     $cycleStateRepository->append($baseRound->roundId, $cycleState, $baseRound->settledAt);
-                    foreach ($initialized['events'] as $event) {
-                        if ($event['type'] === 'projection') {
-                            $publishCycleMessage(
-                                'projection:' . $baseRound->roundId,
-                                'projection',
-                                $telegramFormatter->corvoProjection(
-                                    $baseRound->roundId,
-                                    $event['pending']['risk_columns'],
-                                    $event['pending']['double_columns']
-                                )
-                            );
+                    if ($report->newRounds === []) {
+                        foreach ($initialized['events'] as $event) {
+                            if ($event['type'] === 'projection') {
+                                $publishCycleMessage(
+                                    'projection:' . $baseRound->roundId,
+                                    'projection',
+                                    $telegramFormatter->corvoProjection(
+                                        $event['pending']['based_on_number'],
+                                        $event['pending']['risk_columns'],
+                                        $event['pending']['double_columns']
+                                    )
+                                );
+                            }
                         }
                     }
                 }
             }
 
+            $latestRoundEvents = [];
             foreach ($report->newRounds as $newRound) {
                 $lastSettledAt = $cycleState['last_settled_at'] ?? null;
                 if (is_string($lastSettledAt) && $newRound->settledAt <= new DateTimeImmutable($lastSettledAt)) {
@@ -316,25 +321,41 @@ while ($running) {
                     continue;
                 }
                 $counts = (new ColumnEngine())->analyze($prefix, count($prefix));
-                $publishCycleMessage(
-                    'observed:' . $newRound->roundId,
-                    'observed_round',
-                    $telegramFormatter->observedResult(
-                        $newRound->number,
-                        $newRound->columnNo,
-                        $counts['sample_size'],
-                        $counts['column_counts'],
-                        $counts['zero_count']
-                    )
-                );
-
                 $ranked = $strategyLab->nextSelections($prefix)['frequencia_janela']['ranked_columns'] ?? null;
                 $transition = $operationalCycle->advance($cycleState, $newRound, $ranked);
                 $cycleState = $transition['state'];
                 $cycleStateRepository->append($newRound->roundId, $cycleState, $newRound->settledAt);
+                $latestRoundEvents = $transition['events'];
+            }
 
-                foreach ($transition['events'] as $event) {
-                    $eventRound = $event['round'] ?? $newRound;
+            if ($report->newRounds !== []) {
+                $suppressedBacklogCount = max(0, count($report->newRounds) - 1);
+                if ($suppressedBacklogCount > 0) {
+                    Logger::log('warning', 'Historical Telegram backlog suppressed; only latest observed round will be published', [
+                        'suppressed_round_count' => $suppressedBacklogCount,
+                        'published_round_id' => $report->newRounds[array_key_last($report->newRounds)]->roundId,
+                    ]);
+                }
+                $latestNewRound = $report->newRounds[array_key_last($report->newRounds)];
+                $latestPrefix = array_values(array_filter(
+                    $history,
+                    static fn ($historyRound): bool => $historyRound->settledAt <= $latestNewRound->settledAt
+                ));
+                $latestCounts = (new ColumnEngine())->analyze($latestPrefix, count($latestPrefix));
+                $publishCycleMessage(
+                    'observed:' . $latestNewRound->roundId,
+                    'observed_round',
+                    $telegramFormatter->observedResult(
+                        $latestNewRound->number,
+                        $latestNewRound->columnNo,
+                        $latestCounts['sample_size'],
+                        $latestCounts['column_counts'],
+                        $latestCounts['zero_count']
+                    )
+                );
+
+                foreach ($latestRoundEvents as $event) {
+                    $eventRound = $event['round'] ?? $latestNewRound;
                     $roundKey = $eventRound->roundId;
                     if ($event['type'] === 'direct') {
                         $publishCycleMessage(
@@ -369,7 +390,17 @@ while ($running) {
                             'projection:' . $roundKey,
                             'projection',
                             $telegramFormatter->corvoProjection(
-                                $roundKey,
+                                $event['pending']['based_on_number'],
+                                $event['pending']['risk_columns'],
+                                $event['pending']['double_columns']
+                            )
+                        );
+                    } elseif ($event['type'] === 'g1_pending') {
+                        $publishCycleMessage(
+                            'g1-pending:' . $roundKey,
+                            'projection',
+                            $telegramFormatter->corvoProjection(
+                                $event['pending']['based_on_number'],
                                 $event['pending']['risk_columns'],
                                 $event['pending']['double_columns']
                             )
