@@ -2,9 +2,7 @@
 
 declare(strict_types=1);
 
-require dirname(__DIR__) . '/src/Support/Logger.php';
-require dirname(__DIR__) . '/src/Http/Response.php';
-require dirname(__DIR__) . '/src/Http/HealthController.php';
+require dirname(__DIR__) . '/src/bootstrap.php';
 
 use RouletteEngine\Http\HealthController;
 use RouletteEngine\Http\Response;

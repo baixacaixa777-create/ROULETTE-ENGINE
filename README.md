@@ -1,12 +1,17 @@
 # ROULETTE-ENGINE
 
-Base de infraestrutura da futura plataforma de monitoramento estatístico da Immersive Roulette da Evolution, com integração planejada ao Telegram. Esta etapa contém somente a fundação operacional: servidor HTTP, diagnóstico, logs, containerização e documentação. Não consulta serviços externos nem implementa estratégias.
+Plataforma de coleta e monitoramento estatístico da Immersive Roulette. O coletor usa a URL de dados configurada e persiste somente resultados de rodadas finalizadas da mesa selecionada. Telegram e estratégias de apostas não fazem parte desta etapa.
 
 ## Requisitos
 
-- PHP 8.3+
-- Composer 2+
-- Docker (opcional para execução local sem instalação de PHP)
+- PHP 8.3+ e Composer 2+
+- Docker (alternativa recomendada para executar sem instalar PHP localmente)
+- Projeto Supabase/PostgreSQL para persistência
+
+## Rotas HTTP
+
+- `GET /health`: liveness sem chamadas externas.
+- `GET /status`: diagnóstico não sensível.
 
 ## Execução local
 
@@ -16,15 +21,9 @@ composer install
 composer serve
 ```
 
-O servidor local escuta `0.0.0.0:8080`. Para alterar a porta, defina `PORT` no ambiente e inicie o comando manualmente:
+O servidor local escuta em `0.0.0.0:8080`. O arquivo `.env` é um modelo e não é carregado automaticamente sem uma ferramenta de ambiente; para Docker use `--env-file .env`. Em execução local manual, exporte as variáveis no shell.
 
-```sh
-PORT=9000 php -S 0.0.0.0:9000 -t public public/router.php
-```
-
-No PowerShell: `$env:PORT=9000; php -S 0.0.0.0:9000 -t public public/router.php`.
-
-Rotas disponíveis: `GET /health` (liveness) e `GET /status` (diagnóstico não sensível).
+O coletor vem **desativado** (`COLLECTOR_ENABLED=false`). Ele só consulta a fonte e o Supabase após configurar ambos os endpoints/credenciais e habilitá-lo explicitamente.
 
 ## Testes
 
@@ -34,22 +33,37 @@ composer test
 php tests/run.php
 ```
 
+Os testes de parsing usam fixtures sintéticas identificadas como testes, não como resultados reais. Os testes de persistência verificam o contrato do repositório com transporte/repositorio de teste; a conexão real ao Supabase exige credenciais e não é simulada como validada.
+
+Para executar os testes usando PHP da imagem (a suíte não é copiada para a imagem de produção):
+
+```sh
+docker run --rm --mount type=bind,source="$PWD",target=/workspace,readonly \
+  --workdir /workspace roulette-engine php tests/run.php
+```
+
 ## Docker
 
 ```sh
 docker build -t roulette-engine .
-docker run --rm -p 10000:10000 -e PORT=10000 roulette-engine
+docker run --rm --env-file .env -p 10000:10000 -e PORT=10000 roulette-engine
 ```
 
-Supervisor mantém o servidor HTTP e o worker de diagnóstico, reinicia falhas inesperadas e encaminha logs para stdout/stderr. Encerramento com `docker stop` envia SIGTERM e respeita as janelas de parada configuradas.
+Supervisor gerencia HTTP, worker de diagnóstico e worker coletor. O coletor permanece ocioso por padrão. Logs não incluem payload bruto, nomes de jogadores nem credenciais.
 
-## Deploy
+## Supabase
 
-O blueprint `render.yaml` configura um Web Service Docker no plano Free e verifica `/health`. Instruções passo a passo em [docs/DEPLOY.md](docs/DEPLOY.md).
+1. Configure um projeto Supabase.
+2. Execute `supabase/migrations/202612060001_create_roulette_rounds.sql` no SQL Editor do projeto.
+3. Configure `SUPABASE_URL` e `SUPABASE_SERVICE_ROLE_KEY` apenas em ambiente privado (Render Environment ou `.env` local ignorado pelo Git).
+4. Confirme permissões e tabela; só então defina `COLLECTOR_ENABLED=true`.
 
-## Planejamento
+Mais detalhes em [docs/DEPLOY.md](docs/DEPLOY.md). O projeto-ref informado para a CLI é `axlvtntjjsciqgtfitcv`; a CLI não está instalada neste WSL no momento.
+
+## Arquitetura e planejamento
 
 - [Arquitetura](docs/ARCHITECTURE.md)
 - [Roadmap](docs/ROADMAP.md)
+- [Deploy](docs/DEPLOY.md)
 - [Changelog](docs/CHANGELOG.md)
-- [Regras para agentes e futuras sessões](AGENTS.md)
+- [Regras de desenvolvimento](AGENTS.md)

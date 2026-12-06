@@ -1,6 +1,6 @@
 {
   "name": "roulette-engine/roulette-engine",
-  "description": "Infrastructure foundation for the ROULETTE-ENGINE monitoring platform.",
+  "description": "Infrastructure and opt-in round collection for the ROULETTE-ENGINE platform.",
   "type": "project",
   "license": "proprietary",
   "require": {

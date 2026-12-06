@@ -11,3 +11,21 @@ services:
         value: production
       - key: APP_NAME
         value: roulette-engine
+      - key: COLLECTOR_ENABLED
+        value: "false"
+      - key: ROULETTE_API_URL
+        value: https://data.spinlytics.workers.dev/proxy/svc-evolution-game-events/api/immersiveroulette?last=true
+      - key: ROULETTE_TABLE_ID
+        value: 7x0b1tgh7agmf6hv
+      - key: COLLECTOR_INTERVAL_SECONDS
+        value: "60"
+      - key: API_TIMEOUT_SECONDS
+        value: "10"
+      - key: COLLECTOR_STALE_AFTER_SECONDS
+        value: "180"
+      - key: COLLECTOR_GAP_THRESHOLD_SECONDS
+        value: "90"
+      - key: SUPABASE_URL
+        value: https://axlvtntjjsciqgtfitcv.supabase.co
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false

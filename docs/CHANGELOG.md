@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-06 — Etapa 02 (implementação local; Supabase real pendente)
+
+- Consultado diretamente o endpoint configurado duas vezes: HTTP 200, array JSON com 20 eventos recentes e atualização entre snapshots.
+- Implementado cliente HTTP com timeout, retries limitados, backoff exponencial e respeito a `Retry-After`.
+- Implementados parser/validação estritos, seleção da mesa configurada, ordenação UTC, stale/gap detection e filtro de campos.
+- Implementado repositório Supabase PostgREST idempotente por `round_id` e migration PostgreSQL com RLS, grants, checks e índices.
+- Adicionado worker de coleta ao Supervisor, desativado por padrão via configuração e Blueprint.
+- Criados testes com fixtures sintéticas explicitamente identificadas; executados em container PHP 8.3. A integração com serviço Supabase real não foi possível sem CLI/sessão/credenciais.
+- CLI Supabase não está instalada no Ubuntu WSL. `login`, `init`, `link`, aplicação da migration remota e deploy Stage 02 permanecem pendentes.
+- A resposta da fonte contém `winners`; nenhum dado individual é armazenado/logado. Não foi confirmada paginação histórica nem limite/SLA público.
+- Resultado desta validação local: 17 testes automatizados passaram; build Docker e smoke test com coletor desativado passaram. A migration foi aplicada em PostgreSQL 16 de teste isolado; unicidade, check de número e persistência de fixture sintética após restart foram verificados.
+- `/health` e `/status` do serviço Render informado responderam HTTP 200 durante a checagem; Blueprint validado por parse YAML e revisão documental, não pelo Render CLI.
+
 ## 2026-12-06 — validação 01.1
 
 - Build e execução Docker validados com Docker Engine via Ubuntu WSL; nenhuma ferramenta foi reinstalada no WSL.

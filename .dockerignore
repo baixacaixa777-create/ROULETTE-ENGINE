@@ -1,0 +1,13 @@
+.git
+.env
+.env.*
+!.env.example
+secrets/
+supabase/.temp/
+vendor/
+tests/
+docs/
+README.md
+AGENTS.md
+coverage/
+*.log

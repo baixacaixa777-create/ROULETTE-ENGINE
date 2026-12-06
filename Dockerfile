@@ -11,10 +11,12 @@ COPY composer.json ./
 COPY src ./src
 COPY public ./public
 COPY bin ./bin
+COPY supabase/migrations ./supabase/migrations
 COPY docker/supervisord.conf /etc/supervisord.conf
 
 ENV APP_ENV=production \
     APP_NAME=roulette-engine \
+    COLLECTOR_ENABLED=false \
     PORT=10000
 
 EXPOSE 10000

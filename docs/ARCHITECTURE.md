@@ -1,30 +1,47 @@
 # Arquitetura
 
-## Visão geral
-
-O repositório segue uma estrutura pequena e modular, sem framework ou dependências de terceiros nesta fase:
+## Componentes
 
 ```text
-public/router.php                 Front controller e rotas HTTP mínimas
-src/Http/                         Respostas JSON e controladores
-src/Support/Logger.php            Log JSON estruturado
-bin/diagnostic-worker.php         Processo auxiliar supervisionado
-docker/supervisord.conf           Processos, reinício e parada
-tests/run.php                     Testes HTTP de infraestrutura
+public/router.php                         Front controller; mantém /health e /status
+src/Http/                                 Respostas e controladores HTTP
+src/Infrastructure/Http/                 Transporte HTTP, timeout e retry/backoff
+src/Roulette/Domain/                      Modelo e validação estrita de rodadas
+src/Roulette/Source/                      Cliente para a fonte configurada
+src/Persistence/                          Repositório Supabase via PostgREST
+src/Collector/                            Coleta, frescor e detecção heurística de lacunas
+bin/collector-worker.php                  Worker de coleta supervisionado
+bin/diagnostic-worker.php                 Worker de diagnóstico existente
+supabase/migrations/                      Migration SQL PostgreSQL/Supabase
 ```
 
-## Ciclo HTTP
+## Fonte e contrato observado
 
-O servidor embutido do PHP executa `public/router.php`, vinculado a `0.0.0.0:${PORT}`. `GET /health` retorna somente estado de disponibilidade; `GET /status` informa nome configurável, ambiente e versão principal/secundária do PHP. Métodos e rotas desconhecidos recebem respostas HTTP apropriadas. Nenhuma dessas rotas chama Evolution, Telegram ou banco de dados.
+A fonte configurada é a URL fornecida pelo responsável:
 
-## Processos e sinais
+`https://data.spinlytics.workers.dev/proxy/svc-evolution-game-events/api/immersiveroulette?last=true`
 
-Supervisor roda em primeiro plano no container e gerencia os processos HTTP e `diagnostic-worker`. `autorestart=unexpected` reinicia encerramentos inesperados; `startretries` limita falhas de inicialização. Supervisor propaga SIGTERM ao grupo do processo e aguarda os tempos de parada definidos. O worker captura SIGTERM/SIGINT quando `pcntl` está disponível e encerra seus ciclos de forma cooperativa.
+Em duas consultas diretas em 2026-12-06, a resposta foi um array JSON com 20 eventos, mais recente primeiro. Foram observados `id`, `data.startedAt`, `data.settledAt`, `data.status`, `data.gameType`, `data.table.id`, `data.table.name`, `data.result.outcome.number`, `.color` e `.type`. A status final observada foi `Resolved`; o ID da mesa configurada é `7x0b1tgh7agmf6hv`. A rodada mais recente mudou entre as consultas, mas isso não constitui garantia de tempo real ou SLA.
 
-## Observabilidade
+O payload também contém dados `winners` com screen names e valores. O parser não os transforma em domínio, não os envia ao banco e não os escreve em logs. Só os campos da migration são persistidos.
 
-Eventos próprios são JSON com timestamp UTC ISO 8601, nível, mensagem e contexto. Logs informativos vão a stdout, erros a stderr. Os fluxos dos processos supervisionados também vão diretamente aos fluxos do container. Não registrar variáveis de ambiente nem credenciais.
+Os snapshots observados tinham 20 eventos, indicando uma janela recente limitada, mas não provando o limite ou paginação oficial. Foi observada uma diferença de cerca de 115 segundos entre dois `settledAt` consecutivos em um snapshot. `COLLECTOR_GAP_THRESHOLD_SECONDS` gera alertas heurísticos; não determina com certeza se houve uma rodada perdida. Se a indisponibilidade exceder a janela que a fonte ainda retorna, não há mecanismo conhecido para recuperar o histórico ausente.
 
-## Persistência e integrações futuras
+Nenhum dos snapshots observados continha o número zero. A normalização de zero para `green`/`zero` segue a convenção de roleta europeia e foi validada com fixture sintética; ainda precisa ser confirmada contra um evento real da fonte.
 
-Não há persistência nesta etapa. O filesystem do container não deve ser usado para resultados duráveis. PostgreSQL/Supabase e Telegram são integrações futuras, dependentes de configuração segura e requisitos validados; endpoints externos não foram presumidos.
+## Fluxo do coletor
+
+1. O worker consulta a fonte no intervalo configurado, com timeout e retry limitado para falhas de transporte, HTTP 408/429 e 5xx; o atraso entre tentativas cresce exponencialmente e respeita `Retry-After` numérico.
+2. A resposta deve ser JSON array. Apenas registros `Resolved` da mesa configurada são considerados.
+3. Número (0–36), cor europeia e paridade são validados em conjunto. Zero deve corresponder a `green`/`zero`; inconsistências rejeitam a resposta sem persistência.
+4. As rodadas são ordenadas cronologicamente e timestamps são normalizados para UTC.
+5. O coletor compara timestamps recebidos ao checkpoint PostgreSQL e detecta resposta antiga, regressão da fonte e intervalos acima do limiar configurado.
+6. O repositório envia somente os campos permitidos ao Supabase REST (`/rest/v1/roulette_rounds`), com `round_id` como conflito único e `ignore-duplicates`. Uma nova inicialização relê o checkpoint e repete com segurança o lote recente.
+
+Não existe fallback em arquivo ou dados sintéticos. Falhas deixam o banco inalterado e são registradas sem payload, URLs completas ou segredos.
+
+## Banco e segurança
+
+O PostgreSQL/Supabase é a persistência durável. `round_id` é chave primária; índices apoiam checkpoint por mesa/tempo e consultas por coleta. A migration habilita RLS sem políticas públicas e concede SELECT/INSERT ao papel `service_role`; a chave correspondente fica exclusivamente em variável de ambiente privada.
+
+O coletor é desativado por padrão (`COLLECTOR_ENABLED=false`). `/health` e `/status` continuam sem dependências externas. Render Free pode suspender serviços e não promete polling contínuo; não há mecanismos para contornar isso.
