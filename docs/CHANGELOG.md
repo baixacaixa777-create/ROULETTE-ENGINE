@@ -19,10 +19,11 @@
 - Migration `202612060001_create_roulette_rounds.sql` aplicada ao Supabase production; `migration list --remote` confirmou a versão.
 - Etapa 02 commitada e enviada à branch `main` no commit `640134b`; URL pública Supabase adicionada ao Blueprint.
 - `/health` e `/status` no Render responderam HTTP 200 após o push; isso não confirma revisão implantada nem persistência.
-- Coleta continua desativada: falta configurar `SUPABASE_SERVICE_ROLE_KEY` privada no Render. A chave publishable fornecida não é uma credencial de servidor e não foi armazenada.
-- Teste real de PostgREST e observação de coleta continuam pendentes.
-- O responsável localizou uma chave `sb_secret` para o Render, sem compartilhá-la. O cliente foi ajustado para enviar essa chave opaca somente via `apikey`; a chave legada `service_role` continua compatível.
-- A alteração de compatibilidade passou em teste automatizado; suíte atual: 18 testes aprovados. Build Docker também passou.
+- Coleta continua desativada por decisão de validação. O responsável configurou `sb_secret` como variável privada no Render, sem compartilhar o valor.
+- A primeira ativação falhou na validação de outcome por causa do label de zero `type: "None"`; o erro ocorreu antes de qualquer chamada ao repositório, sem persistência. O responsável desligou o coletor.
+- O cliente usa `sb_secret` somente via `apikey`; a chave legada `service_role` continua compatível.
+- Um evento zero da fonte usa `type: "None"` e cor `Green`; o parser converte esse label em paridade `zero` apenas para número 0. Cor/paridade são derivadas do número somente quando ausentes, e rótulos presentes continuam validados.
+- Após a correção, suíte atual: 21 testes aprovados; build Docker passou. Com coleta desligada, o parser foi aplicado diretamente à resposta atual e aceitou 20 rodadas; nenhum payload bruto foi registrado.
 
 ## 2026-12-06 — validação 01.1
 

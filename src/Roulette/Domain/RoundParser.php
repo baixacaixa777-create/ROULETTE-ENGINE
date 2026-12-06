@@ -102,14 +102,37 @@ final class RoundParser
             throw new InvalidRoundDataException('A roulette outcome number is outside 0..36.');
         }
 
-        $color = strtolower($this->requiredString($outcome, 'color'));
-        $parity = strtolower($this->requiredString($outcome, 'type'));
         $expectedColor = $number === 0
             ? 'green'
             : (in_array($number, self::RED_NUMBERS, true) ? 'red' : 'black');
         $expectedParity = $number === 0
             ? 'zero'
             : (($number % 2) === 0 ? 'even' : 'odd');
+
+        // A resolved source event may provide only the winning number.
+        // Color and parity are deterministic for European roulette; supplied
+        // labels are still validated below.
+        $colorValue = $outcome['color'] ?? null;
+        if ($colorValue === null) {
+            $color = $expectedColor;
+        } elseif (!is_string($colorValue) || trim($colorValue) === '') {
+            throw new InvalidRoundDataException('A roulette outcome has an invalid color.');
+        } else {
+            $color = strtolower($colorValue);
+        }
+
+        $parityValue = $outcome['type'] ?? null;
+        if ($parityValue === null) {
+            $parity = $expectedParity;
+        } elseif (!is_string($parityValue) || trim($parityValue) === '') {
+            throw new InvalidRoundDataException('A roulette outcome has invalid parity.');
+        } else {
+            $parity = strtolower($parityValue);
+            if ($number === 0 && $parity === 'none') {
+                // The observed source labels zero parity as "None".
+                $parity = 'zero';
+            }
+        }
 
         if (!in_array($color, ['red', 'black', 'green'], true) || $color !== $expectedColor) {
             throw new InvalidRoundDataException('A roulette outcome has an invalid color.');

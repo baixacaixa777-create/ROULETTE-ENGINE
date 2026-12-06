@@ -175,10 +175,12 @@ $test = static function (string $name, callable $operation) use (&$passed): void
 $parser = new RoundParser('configured-table');
 
 $test('valid payload parsing, table/status filtering, chronological order', static function () use ($parser): void {
+    $pending = fixtureEvent('fixture-pending', 19, 'Red', 'Odd', '2026-01-01T00:00:00Z', '2026-01-01T00:00:50Z', 'configured-table', 'Spinning');
+    unset($pending['data']['result']);
     $body = json_encode([
         fixtureEvent('fixture-new', 2, 'Black', 'Even', '2026-01-01T00:01:00Z', '2026-01-01T00:01:50Z'),
         fixtureEvent('fixture-other', 19, 'Red', 'Odd', '2026-01-01T00:00:00Z', '2026-01-01T00:00:50Z', 'other-table'),
-        fixtureEvent('fixture-pending', 19, 'Red', 'Odd', '2026-01-01T00:00:00Z', '2026-01-01T00:00:50Z', 'configured-table', 'Spinning'),
+        $pending,
         fixtureEvent('fixture-old', 19, 'Red', 'Odd', '2026-01-01T00:00:00Z', '2026-01-01T00:00:50Z'),
     ], JSON_THROW_ON_ERROR);
 
@@ -211,6 +213,38 @@ $test('zero is green and has zero parity', static function () use ($parser): voi
     ]);
     assertSameValue('green', $rounds[0]->color, 'Zero color should normalize to green.');
     assertSameValue('zero', $rounds[0]->parity, 'Zero should not be classified as even.');
+});
+
+$test('resolved winning number derives omitted color and parity', static function () use ($parser): void {
+    $event = fixtureEvent('fixture-derived-outcome', 8, 'Black', 'Even', '2026-01-01T00:00:00Z', '2026-01-01T00:00:50Z');
+    unset($event['data']['result']['outcome']['color'], $event['data']['result']['outcome']['type']);
+
+    $rounds = $parser->parseRecords([$event]);
+
+    assertSameValue(1, count($rounds), 'A resolved event with a valid winning number should be retained.');
+    assertSameValue('black', $rounds[0]->color, 'Color should be deterministically derived from the number.');
+    assertSameValue('even', $rounds[0]->parity, 'Parity should be deterministically derived from the number.');
+});
+
+$test('zero derives green and zero labels when source labels are omitted', static function () use ($parser): void {
+    $event = fixtureEvent('fixture-zero-derived', 0, 'Green', 'Zero', '2026-01-01T00:00:00Z', '2026-01-01T00:00:50Z');
+    unset($event['data']['result']['outcome']['color'], $event['data']['result']['outcome']['type']);
+
+    $rounds = $parser->parseRecords([$event]);
+
+    assertSameValue('green', $rounds[0]->color, 'Zero should derive as green.');
+    assertSameValue('zero', $rounds[0]->parity, 'Zero should derive as zero parity.');
+});
+
+$test('source None parity label maps to zero only for the zero outcome', static function () use ($parser): void {
+    $zero = $parser->parseRecords([
+        fixtureEvent('fixture-zero-none-label', 0, 'Green', 'None', '2026-01-01T00:00:00Z', '2026-01-01T00:00:50Z'),
+    ]);
+    assertSameValue('zero', $zero[0]->parity, 'The source None label should normalize to zero parity for number zero.');
+
+    assertThrows(InvalidRoundDataException::class, static fn () => $parser->parseRecords([
+        fixtureEvent('fixture-nonzero-none-label', 8, 'Black', 'None', '2026-01-01T00:00:00Z', '2026-01-01T00:00:50Z'),
+    ]), 'The source None label must not be accepted for a nonzero outcome.');
 });
 
 $test('duplicate IDs in one API response are collapsed', static function () use ($parser): void {

@@ -38,13 +38,15 @@ ROULETTE-ENGINE é uma plataforma de monitoramento estatístico da Immersive Rou
 
 - Consultas diretas à URL configurada em 2026-12-06 retornaram HTTP 200; duas respostas observadas continham array com 20 eventos recentes em ordem descendente e a rodada mais recente mudou entre consultas.
 - Foi observada uma separação de aproximadamente 115 segundos entre eventos consecutivos. Não há confirmação de paginação/histórico ilimitado, SLA ou limite público de chamadas; não prometer recuperação após janela indisponível.
-- Não foi observado número zero nos snapshots; regra `green`/`zero` testada apenas com fixture sintética, pendente confirmação de label na fonte real.
+- Um snapshot posterior continha número zero com cor `Green` e tipo `None`; o parser normaliza esse label para `zero` apenas quando número = 0. Cor/paridade ausentes são derivadas do número; rótulos fornecidos são validados.
 - A resposta contém `winners`; o contrato do coletor seleciona exclusivamente campos da rodada definidos na migration.
 - Supabase CLI foi executada via `npx` no Ubuntu WSL; o projeto `axlvtntjjsciqgtfitcv` foi vinculado e a migration `202612060001` foi aplicada ao ambiente Supabase production. `migration list --remote` confirmou a versão aplicada.
-- Ainda não há credencial de servidor configurada no Render. O responsável localizou uma chave `sb_secret`; ela não foi compartilhada nem adicionada ao repositório. O código suporta `sb_secret` pelo cabeçalho `apikey` e a chave legada `service_role` via `apikey` e Bearer.
-- Teste PostgREST real e coleta real estão pendentes da configuração segura da credencial no Render. `COLLECTOR_ENABLED=false` permanece aplicado.
+- O responsável configurou uma chave `sb_secret` como variável privada no Render; o valor não foi compartilhado nem acessado. O código suporta `sb_secret` pelo cabeçalho `apikey` e a chave legada `service_role` via `apikey` e Bearer.
+- A primeira ativação encontrou `type: "None"` em resultados zero; o parser rejeitou o evento antes de qualquer chamada ao repositório. O responsável desligou o coletor; `COLLECTOR_ENABLED=false` permanece aplicado enquanto a correção é publicada.
+- Teste real de PostgREST e persistência continuam pendentes; a tentativa com parser antigo não testou credenciais do Supabase.
 - Fixtures sintéticas são usadas somente nos testes automatizados e são identificadas como fixtures; nunca apresentá-las como rodadas reais.
-- `php tests/run.php` executado na imagem PHP 8.3 reportou 18 testes aprovados; build Docker e smoke com coletor desativado passaram.
+- `php tests/run.php` executado na imagem PHP 8.3 reportou 21 testes aprovados; build Docker passou.
+- Com o coletor desligado, uma verificação direta do endpoint pela imagem PHP aplicou o parser atual em 20 rodadas resolvidas (sem imprimir/salvar payload); não é teste de persistência Supabase.
 - A migration foi aplicada em um container PostgreSQL 16 isolado de teste; checks, idempotência da chave e persistência de fixture sintética após restart foram verificados. Isso não equivale a teste Supabase real.
 - `render.yaml` passou parse YAML/checagem estática; URL pública do projeto Supabase está configurada e a chave de servidor continua `sync: false`. Render CLI não está disponível para validar Blueprint ou revisão do deploy.
 
