@@ -48,7 +48,7 @@
 - O responsável autorizou exclusivamente migrations 002/003 e dispensou explicitamente o backup prévio, ciente de `backups: []`/PITR desativado.
 - Aplicadas migrations 002/003 no projeto `axlvtntjjsciqgtfitcv` production; migration list confirmou 001–003. Antes: 98 rodadas. Depois: 99 (uma nova coleta durante a janela), zero inconsistências de `column_no`, 3 zeros NULL e 96 números com coluna 1–3.
 - Validado: tabela `simulation_runs`, 4 constraints e índices presentes; RLS ativado em ambas. Não há policies; `service_role` bypassa RLS e privilégios efetivos incluem SELECT/INSERT/UPDATE/DELETE por ACL default do Supabase. Nenhuma alteração adicional de grants foi feita.
-- Deploy Render solicitado após a validação e permanece pendente.
+- Commit `eda2e5a` enviado à `main` para deploy Render; `/health` e `/status` responderam HTTP 200 após o push. A revisão ativa não foi verificada porque Render CLI não está disponível e o Dashboard exigiu login.
 - CLI dry-run exibiu uma credencial temporária no diagnóstico; o responsável confirmou rotação. O valor não foi retido em documentação.
 
 ## 2026-12-06 — validação 01.1

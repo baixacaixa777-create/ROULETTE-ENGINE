@@ -70,7 +70,7 @@ Escopo autorizado pelo responsável: implementar plataforma estatística modular
 - `simulation_runs` existe, está com RLS ativado, possui 4 constraints validadas e índice. A tabela está vazia no momento da verificação.
 - Backup físico/PITR não existia (`backups: []`, `pitr_enabled=false`); responsável dispensou explicitamente a condição de backup, ciente do risco.
 - Não há policies RLS. `service_role` bypassa RLS e ACL efetiva permite SELECT/INSERT/UPDATE/DELETE em ambas as tabelas por defaults Supabase. As migrations concedem explicitamente SELECT/INSERT, mas não revogam privilégios default; não foi feita mutação adicional de grants.
-- O responsável solicitou deploy Render após a validação; deploy ainda pendente nesta etapa.
+- Commit `eda2e5a` enviado à `main` para deploy Render. Após o push, `/health` e `/status` responderam HTTP 200; isso não comprova qual revisão está ativa. Render CLI indisponível e Dashboard sem sessão autenticada.
 - O usuário confirmou a rotação da credencial temporária exibida pelo comando dry-run. Não repetir nem registrar credenciais.
 - A fonte observada informa resultados, não estado confirmado de abertura/fechamento de apostas. Não assumir timer ou duração fixa.
 - Backtest/simulação recebem callback de decisão do chamador; não há recomendação embutida.
