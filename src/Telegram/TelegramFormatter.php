@@ -38,6 +38,72 @@ final class TelegramFormatter
         );
     }
 
+    public function corvoProjection(string $basedOnRoundId, array $riskColumns, array $doubleColumns): string
+    {
+        return $this->frame(
+            '🔎 <b>PROJEÇÃO DO CORVO</b>',
+            '🎡 Immersive Roulette' . "\n\n" .
+            '📊 Modo Duplo: <b>' . self::columns($doubleColumns, ' + ') . '</b>' . "\n\n" .
+            '⚠️ Modo Risco: <b>' . self::columns($riskColumns) . '</b>' . "\n\n" .
+            '🎲 PROTEÇÃO até G1' . "\n" .
+            '⏳ Aguardando próximo resultado...' . "\n\n" .
+            'Base: rodada ' . self::escape($basedOnRoundId),
+            'Nada passa despercebido. 18+ | Jogue com responsabilidade.'
+        );
+    }
+
+    public function corvoDirectWin(int $number, ?int $column, int $streak): string
+    {
+        return $this->frame(
+            '✅ <b>WIN DIRETO</b>',
+            '🎲 Número: <b>' . $number . '</b>' . "\n" .
+            '📊 Coluna: <b>' . self::columnLabel($column) . '</b>' . "\n\n" .
+            '🏆 Sequência de WINs: <b>' . $streak . '</b>',
+            'Nada passa despercebido. 18+ | Jogue com responsabilidade.'
+        );
+    }
+
+    public function corvoG1Win(int $number, ?int $column, int $streak): string
+    {
+        return $this->frame(
+            '✅ <b>WIN G1</b>',
+            '🎲 Número: <b>' . $number . '</b>' . "\n" .
+            '📊 Coluna: <b>' . self::columnLabel($column) . '</b>' . "\n\n" .
+            '🏆 Sequência de WINs: <b>' . $streak . '</b>',
+            'Nada passa despercebido. 18+ | Jogue com responsabilidade.'
+        );
+    }
+
+    public function corvoRed(): string
+    {
+        return $this->frame(
+            '❌ <b>RED</b>',
+            '📊 Encerrando ciclo...' . "\n" .
+            '📋 Gerando relatório de desempenho.',
+            'Nada passa despercebido. 18+ | Jogue com responsabilidade.'
+        );
+    }
+
+    public function corvoCycleReport(array $state): string
+    {
+        $winsDirect = (int) ($state['wins_direct'] ?? 0);
+        $winsG1 = (int) ($state['wins_g1'] ?? 0);
+        $losses = (int) ($state['losses'] ?? 0);
+        $totalWins = $winsDirect + $winsG1;
+        $total = $totalWins + $losses;
+        $accuracy = $total === 0 ? 0 : round($totalWins * 100 / $total, 2);
+        return $this->frame(
+            '📊 <b>RELATÓRIO DO CORVO</b>',
+            '✅ WIN DIRETO: ' . $winsDirect . "\n" .
+            '✅ WIN G1: ' . $winsG1 . "\n" .
+            '❌ RED: ' . $losses . "\n\n" .
+            '🏆 Total de WINs: ' . $totalWins . "\n" .
+            '🎯 Assertividade: ' . number_format($accuracy, 2, ',', '.') . '%' . "\n\n" .
+            '🔄 Iniciando novo ciclo...',
+            'Nada passa despercebido. 18+ | Jogue com responsabilidade.'
+        );
+    }
+
     public function deploymentReady(): string
     {
         return $this->frame(
@@ -171,12 +237,17 @@ final class TelegramFormatter
         return is_numeric($value) ? number_format((float) $value * 100, 2, ',', '.') . '%' : 'n/d';
     }
 
-    private static function columns(mixed $columns): string
+    private static function columns(mixed $columns, string $separator = '-'): string
     {
         if (!is_array($columns) || $columns === []) {
-            return 'sem seleção';
+            return 'indisponível';
         }
-        return implode('-', array_map(static fn (mixed $column): string => (string) (int) $column, $columns));
+        return implode($separator, array_map(static fn (mixed $column): string => (string) (int) $column, $columns));
+    }
+
+    private static function columnLabel(?int $column): string
+    {
+        return $column === null ? 'zero (sem coluna)' : (string) $column;
     }
 
     private static function modeMetrics(array $strategy, string $mode): string

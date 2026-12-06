@@ -1,5 +1,11 @@
 # Changelog
 
+## Ciclo operacional CORVO
+
+- Substitui o cartão genérico de pesquisa do worker por resultado observado, projeção operacional com rodada-base, WIN DIRETO, WIN G1, RED e relatório acumulado.
+- Persiste snapshots de estado append-only em `simulation_runs`; sequência e totais sobrevivem a reinícios sem migration adicional.
+- A seleção da projeção usa a frequência das 20 rodadas observadas anteriores; a mensagem não apresenta esse ranking como garantia de acerto.
+
 ## Unreleased — CORVO IA V3
 
 - Acrescentado `ResearchEvaluationEngine`: análise histórica, walk-forward por estratégia/modo e projeção de ranking baseada na última rodada liquidada.

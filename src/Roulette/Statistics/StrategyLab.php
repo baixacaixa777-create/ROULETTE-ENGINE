@@ -140,9 +140,9 @@ final class StrategyLab
                 },
             ],
             'frequencia_janela' => [
-                'description' => 'Ordena as colunas pela frequência observada nas 12 rodadas anteriores; empate favorece a mais recente.',
+                'description' => 'Ordena as colunas pela frequência observada nas 20 rodadas anteriores; empate favorece a mais recente.',
                 'select' => static function (array $history): ?array {
-                    $window = array_slice($history, -12);
+                    $window = array_slice($history, -20);
                     if ($window === []) {
                         return null;
                     }

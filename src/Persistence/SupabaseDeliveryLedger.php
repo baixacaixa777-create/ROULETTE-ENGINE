@@ -34,7 +34,16 @@ final class SupabaseDeliveryLedger
     public function claim(string $eventKey, string $eventType, array $metadata = []): bool
     {
         if ($eventKey === '' || strlen($eventKey) > 240
-            || !in_array($eventType, ['deployment_ready', 'observed_round', 'api_unavailable', 'projection'], true)) {
+            || !in_array($eventType, [
+                'deployment_ready',
+                'observed_round',
+                'api_unavailable',
+                'projection',
+                'cycle_direct',
+                'cycle_g1',
+                'cycle_red',
+                'cycle_report',
+            ], true)) {
             throw new \InvalidArgumentException('Supabase delivery claim is invalid.');
         }
         try {

@@ -15,6 +15,14 @@ Plataforma modular de coleta e pesquisa estatística da Immersive Roulette, excl
 - `GET /admin`: dashboard mínimo protegido por `Authorization: Bearer <ADMIN_DASHBOARD_TOKEN>`; requer token forte (mínimo 32 caracteres). Não altera `/health` nem `/status`.
 - `POST /admin/research`: executa sob demanda avaliação walk-forward e retorna projeções por hipótese/modo; exige o mesmo Bearer token e fonte atualizada.
 
+## Ciclo operacional do CORVO
+
+- O worker publica resultado observado e uma projeção operacional baseada na frequência das últimas 20 rodadas consolidadas.
+- A projeção registra MODO RISCO (uma coluna), MODO DUPLO (duas colunas) e a rodada-base. O resultado é conferido somente quando a API entrega uma nova rodada resolvida.
+- O ciclo acompanha WIN DIRETO, uma tentativa G1 e RED. Após RED publica o relatório acumulado e zera somente a sequência atual de WINs.
+- Estado acumulado e snapshots são append-only em `simulation_runs`; reiniciar o worker não limpa contadores nem repete mensagens já reivindicadas.
+- A frequência histórica é uma heurística descritiva, não uma probabilidade superior garantida nem promessa de acerto.
+
 ## Execução local
 
 ```sh

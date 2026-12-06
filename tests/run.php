@@ -14,6 +14,7 @@ use RouletteEngine\Persistence\RoundRepository;
 use RouletteEngine\Persistence\SupabaseRoundRepository;
 use RouletteEngine\Persistence\SupabaseSimulationRepository;
 use RouletteEngine\Persistence\SupabaseDeliveryLedger;
+use RouletteEngine\Persistence\SupabaseCycleStateRepository;
 use RouletteEngine\Roulette\Statistics\ColumnResearchService;
 use RouletteEngine\Roulette\Domain\InvalidRoundDataException;
 use RouletteEngine\Roulette\Domain\Round;
@@ -29,6 +30,7 @@ use RouletteEngine\Roulette\Statistics\RiskEngine;
 use RouletteEngine\Roulette\Statistics\ResearchEvaluationEngine;
 use RouletteEngine\Roulette\Statistics\SimulationEngine;
 use RouletteEngine\Roulette\Statistics\StrategyLab;
+use RouletteEngine\Roulette\Statistics\OperationalCycle;
 use RouletteEngine\Roulette\Statistics\ValidationEngine;
 use RouletteEngine\Telegram\TelegramService;
 use RouletteEngine\Telegram\TelegramFormatter;
@@ -276,6 +278,87 @@ $test('deployment-ready template preserves the approved identity and footer', st
     ]);
     assertTrue(str_contains($projection, 'risco 2 (OOS 20 · hit 35,00% [20,00%–50,00%] · ref 32,43% · MC 32,00% · ROI -2,00%)'), 'Projection message should include the single-mode walk-forward metrics, interval and baselines.');
     assertTrue(str_contains($projection, 'duplo 2-3 (OOS 20 · hit 68,00% [50,00%–80,00%] · ref 64,86% · MC 65,00% · ROI -3,00%)'), 'Projection message should include the double-mode walk-forward metrics, interval and baselines.');
+});
+
+$test('operational cycle persists through direct, G1, and RED transitions', static function (): void {
+    $cycle = new OperationalCycle();
+    $base = fixtureRound('cycle-base', 1, 'red', 'odd', '2026-01-01T00:00:00Z', '2026-01-01T00:00:01Z');
+    $state = $cycle->advance(OperationalCycle::empty(), $base, [2, 3, 1])['state'];
+    assertSameValue([2], $state['pending']['risk_columns'], 'Projection stores the risk selection.');
+    assertSameValue([2, 3], $state['pending']['double_columns'], 'Projection stores the double selection.');
+
+    $miss = fixtureRound('cycle-miss', 3, 'red', 'odd', '2026-01-01T00:00:02Z', '2026-01-01T00:00:03Z');
+    $transition = $cycle->advance($state, $miss, [1, 2, 3]);
+    $state = $transition['state'];
+    assertSameValue('awaiting_g1', $state['pending']['stage'], 'First miss must keep the pending cycle open for G1.');
+    assertSameValue(false, in_array('projection', array_column($transition['events'], 'type'), true), 'Do not replace an unresolved entry.');
+
+    $g1 = fixtureRound('cycle-g1', 5, 'red', 'odd', '2026-01-01T00:00:04Z', '2026-01-01T00:00:05Z');
+    $state = $cycle->advance($state, $g1, [1, 2, 3])['state'];
+    assertSameValue(1, $state['wins_g1'], 'G1 hit increments the durable cumulative counter.');
+    assertSameValue(1, $state['streak'], 'G1 hit increments the win streak.');
+
+    $directMiss = fixtureRound('cycle-direct-miss', 2, 'black', 'even', '2026-01-01T00:00:06Z', '2026-01-01T00:00:07Z');
+    $state = $cycle->advance($state, $directMiss, [2, 3, 1])['state'];
+    $red = fixtureRound('cycle-red', 6, 'black', 'even', '2026-01-01T00:00:08Z', '2026-01-01T00:00:09Z');
+    $transition = $cycle->advance($state, $red, [1, 2, 3]);
+    assertSameValue(['red', 'cycle_report', 'projection'], array_column($transition['events'], 'type'), 'RED must trigger the report and next projection.');
+    assertSameValue(1, $transition['state']['wins_g1'], 'Accumulated wins survive RED.');
+    assertSameValue(1, $transition['state']['losses'], 'RED increments cumulative losses.');
+    assertSameValue(0, $transition['state']['streak'], 'RED resets only the current win streak.');
+});
+
+$test('operational Telegram templates use the requested CORVO messages', static function (): void {
+    $formatter = new TelegramFormatter();
+    $projection = $formatter->corvoProjection('round-123', [2], [2, 3]);
+    assertTrue(str_contains($projection, '🔎 <b>PROJEÇÃO DO CORVO</b>'), 'Projection uses the requested title.');
+    assertTrue(str_contains($projection, 'Modo Duplo: <b>2 + 3</b>'), 'Projection prints both double columns.');
+    assertTrue(str_contains($projection, 'Modo Risco: <b>2</b>'), 'Projection prints the risk column.');
+    assertTrue(str_contains($formatter->corvoDirectWin(5, 2, 4), 'WIN DIRETO'), 'Direct-win template is available.');
+    assertTrue(str_contains($formatter->corvoG1Win(5, 2, 4), 'WIN G1'), 'G1 template is available.');
+    assertTrue(str_contains($formatter->corvoRed(), 'Encerrando ciclo'), 'RED template is available.');
+    assertTrue(str_contains($formatter->corvoCycleReport(['wins_direct' => 2, 'wins_g1' => 1, 'losses' => 1]), 'Assertividade: 75,00%'), 'Cycle report computes cumulative accuracy.');
+});
+
+$test('operational cycle snapshots use the existing append-only Supabase table', static function (): void {
+    $transport = new QueueTransport([
+        new HttpResponse(200, '[]'),
+        new HttpResponse(201, ''),
+    ]);
+    $repository = new SupabaseCycleStateRepository(
+        new RetryingHttpClient($transport, 1, 0),
+        'https://project.supabase.co',
+        'sb_secret_test_key',
+        'configured-table'
+    );
+    assertSameValue(null, $repository->latest(), 'No cycle state should produce a null bootstrap state.');
+    $round = fixtureRound('cycle-persisted-round', 8, 'black', 'even', '2026-01-01T00:00:00Z', '2026-01-01T00:00:01Z');
+    $state = (new OperationalCycle())->advance(OperationalCycle::empty(), $round, [2, 3, 1])['state'];
+    $repository->append($round->roundId, $state, $round->settledAt);
+    assertTrue(str_contains($transport->calls[0]['url'], 'corvo_operational_cycle'), 'Latest-state query must filter the cycle snapshots.');
+    $payload = json_decode((string) $transport->calls[1]['body'], true, 32, JSON_THROW_ON_ERROR);
+    assertSameValue(1, count($payload), 'Cycle snapshot is inserted as one flat PostgREST row.');
+    assertSameValue($round->roundId, $payload[0]['metrics']['round_id'], 'Snapshot records the consolidated source round.');
+    assertSameValue([2], $payload[0]['metrics']['state']['pending']['risk_columns'], 'Snapshot persists pending selections.');
+});
+
+$test('frequency projection ranks exactly the last twenty rounds', static function (): void {
+    $rounds = [];
+    $columns = array_merge(array_fill(0, 5, 1), array_fill(0, 3, 1), array_fill(0, 7, 2), array_fill(0, 10, 3));
+    foreach ($columns as $index => $column) {
+        $number = $column;
+        $timestamp = sprintf('2026-01-01T00:00:%02dZ', $index + 1);
+        $rounds[] = fixtureRound(
+            'frequency-window-' . $index,
+            $number,
+            $column === 2 ? 'black' : 'red',
+            $column === 2 ? 'even' : 'odd',
+            $timestamp,
+            $timestamp
+        );
+    }
+    $selections = (new StrategyLab())->nextSelections($rounds);
+    assertSameValue([3, 2, 1], $selections['frequencia_janela']['ranked_columns'], 'Twenty-round ranking must differ from the older twelve-round ranking.');
 });
 
 $test('pattern analysis reports descriptive counts, transitions and streaks', static function () use ($parser): void {

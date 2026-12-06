@@ -10,8 +10,10 @@ use RouletteEngine\Infrastructure\Http\RetryingHttpClient;
 use RouletteEngine\Infrastructure\Http\StreamHttpTransport;
 use RouletteEngine\Persistence\SupabaseRoundRepository;
 use RouletteEngine\Persistence\SupabaseDeliveryLedger;
+use RouletteEngine\Persistence\SupabaseCycleStateRepository;
 use RouletteEngine\Roulette\Domain\RoundParser;
 use RouletteEngine\Roulette\Statistics\ColumnEngine;
+use RouletteEngine\Roulette\Statistics\OperationalCycle;
 use RouletteEngine\Roulette\Statistics\StrategyLab;
 use RouletteEngine\Roulette\Source\EvolutionRoundsClient;
 use RouletteEngine\Support\CollectorConfig;
@@ -72,6 +74,13 @@ $deliveryLedger = new SupabaseDeliveryLedger(
     $config->serviceRoleKey,
     $config->tableId
 );
+$cycleStateRepository = new SupabaseCycleStateRepository(
+    $httpClient,
+    $config->supabaseUrl,
+    $config->serviceRoleKey,
+    $config->tableId
+);
+$operationalCycle = new OperationalCycle();
 $collector = new RoundCollector(
     $source,
     $repository,
@@ -161,6 +170,28 @@ $publishUnavailableNotice = static function (string $eventKey, string $sourceNam
     }
 };
 
+$publishCycleMessage = static function (string $eventKey, string $eventType, string $html) use (
+    $deliveryLedger,
+    &$telegram,
+    &$telegramFormatter,
+    $telegramErrorContext
+): void {
+    if ($telegram === null || $telegramFormatter === null) {
+        return;
+    }
+    try {
+        if ($deliveryLedger->claim(
+            'cycle:' . $eventKey,
+            $eventType,
+            ['table_id' => getenv('ROULETTE_TABLE_ID') ?: '']
+        )) {
+            $telegram->publishHtml($html, $telegramFormatter->inlineKeyboard());
+        }
+    } catch (Throwable $exception) {
+        Logger::log('error', 'Operational cycle Telegram message failed', $telegramErrorContext($exception));
+    }
+};
+
 Logger::log('info', 'Collector worker started', [
     'table_id' => $config->tableId,
     'interval_seconds' => $config->intervalSeconds,
@@ -218,89 +249,133 @@ while ($running) {
             );
         }
 
-        if ($researchReady && $telegram !== null && $telegramFormatter !== null && $report->newRounds !== []) {
-            $latest = $report->newRounds[array_key_last($report->newRounds)];
-            $counts = $observedAnalysis['column_counts'];
-            $text = $telegramFormatter->observedResult(
-                $latest->number,
-                $latest->columnNo,
-                $observedAnalysis['sample_size'],
-                $counts,
-                $observedAnalysis['zero_count']
-            );
-            try {
-                $claimKey = 'observed-round:' . $config->tableId . ':' . $latest->roundId;
-                if ($deliveryLedger->claim($claimKey, 'observed_round', [
-                    'round_id' => $latest->roundId,
-                    'sample_size' => $observedAnalysis['sample_size'],
-                ]) && $telegramGate->shouldPublish($claimKey, $telegramMinimumInterval)) {
-                    $telegram->publishHtml($text, $telegramFormatter->inlineKeyboard());
-                    Logger::log('info', 'Telegram formatted observational report published', ['round_count' => count($report->newRounds)]);
-                } else {
-                    Logger::log('info', 'Telegram notification suppressed by duplicate/cooldown guard');
-                }
-            } catch (Throwable $exception) {
-                Logger::log('error', 'Telegram report publication failed', ['error_type' => get_class($exception)]);
-            }
-        }
+        if ($researchReady && $telegram !== null && $telegramFormatter !== null) {
+            $history = $repository->latestRounds($config->tableId, 5000);
+            $cycleState = $cycleStateRepository->latest() ?? OperationalCycle::empty();
+            $strategyLab = new StrategyLab();
 
-        if ($researchReady && $report->newRounds !== [] && $telegram !== null && $telegramFormatter !== null) {
-            try {
-                $history = $repository->latestRounds($config->tableId, 5000);
-                if ($history !== []) {
-                    $latest = $history[array_key_last($history)];
-                    $selections = (new StrategyLab())->nextSelections($history);
-                    $strategies = [];
-                    foreach ($selections as $strategyId => $selection) {
-                        $ranked = $selection['ranked_columns'];
-                        $strategies[$strategyId] = [
-                            'hypothesis' => $selection['hypothesis'],
-                            'modes' => [
-                                'modo_risco' => $ranked === null ? null : array_slice($ranked, 0, 1),
-                                'modo_duplo' => $ranked === null ? null : array_slice($ranked, 0, 2),
-                            ],
-                        ];
-                    }
-                    $projection = [
-                        'based_on_round_id' => $latest->roundId,
-                        'interpretation' => 'Projeção algorítmica por hipótese; OOS n/d até a avaliação walk-forward persistida.',
-                        'strategies' => $strategies,
-                    ];
-                    $projectionKey = 'projection:' . $config->tableId . ':' . $latest->roundId;
-                    if ($deliveryLedger->claim($projectionKey, 'projection', [
-                        'round_id' => $projection['based_on_round_id'],
-                        'strategies' => $strategies,
-                    ])) {
-                        $telegram->publishHtml(
-                            $telegramFormatter->researchProjection($projection),
-                            $telegramFormatter->inlineKeyboard()
-                        );
-                    }
-                }
-            } catch (Throwable $exception) {
-                Logger::log('error', 'Research projection generation or publication failed', [
-                    'error_type' => get_class($exception),
-                ]);
-            }
-        }
-
-        if (!$deploymentAnnouncementAttempted && $researchReady && $observedAnalysis !== null
-            && $telegram !== null && $telegramFormatter !== null
-            && preg_match('/\A[a-fA-F0-9]{7,64}\z/', $deploymentId) === 1) {
-            try {
+            if (!$deploymentAnnouncementAttempted
+                && preg_match('/\A[a-fA-F0-9]{7,64}\z/', $deploymentId) === 1) {
                 $deploymentClaimKey = 'deployment-ready:' . strtolower($deploymentId);
-                $claimed = $deliveryLedger->claim($deploymentClaimKey, 'deployment_ready', [
+                if ($deliveryLedger->claim($deploymentClaimKey, 'deployment_ready', [
                     'deployment_id' => strtolower($deploymentId),
                     'table_id' => $config->tableId,
                     'sample_size' => $observedAnalysis['sample_size'],
-                ]);
-                if ($claimed) {
+                ])) {
                     $telegram->publishHtml($telegramFormatter->deploymentReady(), $telegramFormatter->inlineKeyboard());
                     Logger::log('info', 'Deployment-ready Telegram announcement published');
                 }
                 $deploymentAnnouncementAttempted = true;
-            } catch (Throwable $exception) {
-                Logger::log('error', 'Deployment-ready announcement failed', telegramErrorContext($exception));
+            }
+
+            if ($cycleState['last_processed_round_id'] === null && $history !== []) {
+                $baselineIndex = count($history) - 1;
+                if ($report->newRounds !== []) {
+                    foreach ($history as $index => $historyRound) {
+                        if ($historyRound->roundId === $report->newRounds[0]->roundId) {
+                            $baselineIndex = $index - 1;
+                            break;
+                        }
+                    }
+                }
+                if ($baselineIndex >= 0) {
+                    $baseline = array_slice($history, 0, $baselineIndex + 1);
+                    $baseRound = $baseline[array_key_last($baseline)];
+                    $ranked = $strategyLab->nextSelections($baseline)['frequencia_janela']['ranked_columns'] ?? null;
+                    $initialized = $operationalCycle->advance(OperationalCycle::empty(), $baseRound, $ranked);
+                    $cycleState = $initialized['state'];
+                    $cycleStateRepository->append($baseRound->roundId, $cycleState, $baseRound->settledAt);
+                    foreach ($initialized['events'] as $event) {
+                        if ($event['type'] === 'projection') {
+                            $publishCycleMessage(
+                                'projection:' . $baseRound->roundId,
+                                'projection',
+                                $telegramFormatter->corvoProjection(
+                                    $baseRound->roundId,
+                                    $event['pending']['risk_columns'],
+                                    $event['pending']['double_columns']
+                                )
+                            );
+                        }
+                    }
+                }
+            }
+
+            foreach ($report->newRounds as $newRound) {
+                $lastSettledAt = $cycleState['last_settled_at'] ?? null;
+                if (is_string($lastSettledAt) && $newRound->settledAt <= new DateTimeImmutable($lastSettledAt)) {
+                    continue;
+                }
+                $prefix = [];
+                foreach ($history as $historyRound) {
+                    if ($historyRound->settledAt <= $newRound->settledAt) {
+                        $prefix[] = $historyRound;
+                    }
+                }
+                if ($prefix === []) {
+                    continue;
+                }
+                $counts = (new ColumnEngine())->analyze($prefix, count($prefix));
+                $publishCycleMessage(
+                    'observed:' . $newRound->roundId,
+                    'observed_round',
+                    $telegramFormatter->observedResult(
+                        $newRound->number,
+                        $newRound->columnNo,
+                        $counts['sample_size'],
+                        $counts['column_counts'],
+                        $counts['zero_count']
+                    )
+                );
+
+                $ranked = $strategyLab->nextSelections($prefix)['frequencia_janela']['ranked_columns'] ?? null;
+                $transition = $operationalCycle->advance($cycleState, $newRound, $ranked);
+                $cycleState = $transition['state'];
+                $cycleStateRepository->append($newRound->roundId, $cycleState, $newRound->settledAt);
+
+                foreach ($transition['events'] as $event) {
+                    $eventRound = $event['round'] ?? $newRound;
+                    $roundKey = $eventRound->roundId;
+                    if ($event['type'] === 'direct') {
+                        $publishCycleMessage(
+                            'direct:' . $roundKey,
+                            'cycle_direct',
+                            $telegramFormatter->corvoDirectWin(
+                                $eventRound->number,
+                                $eventRound->columnNo,
+                                $cycleState['streak']
+                            )
+                        );
+                    } elseif ($event['type'] === 'g1') {
+                        $publishCycleMessage(
+                            'g1:' . $roundKey,
+                            'cycle_g1',
+                            $telegramFormatter->corvoG1Win(
+                                $eventRound->number,
+                                $eventRound->columnNo,
+                                $cycleState['streak']
+                            )
+                        );
+                    } elseif ($event['type'] === 'red') {
+                        $publishCycleMessage('red:' . $roundKey, 'cycle_red', $telegramFormatter->corvoRed());
+                    } elseif ($event['type'] === 'cycle_report') {
+                        $publishCycleMessage(
+                            'report:' . $roundKey,
+                            'cycle_report',
+                            $telegramFormatter->corvoCycleReport($cycleState)
+                        );
+                    } elseif ($event['type'] === 'projection') {
+                        $publishCycleMessage(
+                            'projection:' . $roundKey,
+                            'projection',
+                            $telegramFormatter->corvoProjection(
+                                $roundKey,
+                                $event['pending']['risk_columns'],
+                                $event['pending']['double_columns']
+                            )
+                        );
+                    }
+                }
             }
         }
     } catch (Throwable $exception) {

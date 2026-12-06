@@ -105,3 +105,11 @@ Escopo autorizado pelo responsável: plataforma estatística modular, backtests,
 - [x] Validação final: 37 testes em PHP 8.3, lint em 40 arquivos PHP, migrations 001–003 em PostgreSQL 16 isolado, claim idempotente confirmado, Docker build e smoke `/health`/`/status` 200 e `/admin/research` 401 sem token.
 - [x] Revisão final do diff; `render.yaml` intacto, `EBOOKS/` local preservado e fora do deploy.
 - [ ] Confirmar no Render a revisão implantada e `/health`/`/status` após push.
+
+## Ciclo operacional Telegram
+
+- [x] Templates operacionais para resultado observado, projeção CORVO, WIN DIRETO, WIN G1, RED e relatório acumulado.
+- [x] Máquina de estados pura: mantém a entrada pendente até o acerto direto, tentativa G1 ou RED; preserva totais acumulados e zera apenas a sequência após RED.
+- [x] Snapshots append-only filtrados em `simulation_runs`, sem migration nova e sem alterações em variáveis do Render.
+- [x] Projeção do worker usa ranking de frequência das últimas 20 rodadas consolidadas e inclui rodada-base; é uma heurística histórica, não uma garantia de probabilidade superior.
+- [ ] Validar mensagens ponta a ponta no Render/Telegram após o próximo deploy.
