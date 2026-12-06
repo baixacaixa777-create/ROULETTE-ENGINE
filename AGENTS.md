@@ -41,10 +41,10 @@ ROULETTE-ENGINE é uma plataforma de monitoramento estatístico da Immersive Rou
 - Não foi observado número zero nos snapshots; regra `green`/`zero` testada apenas com fixture sintética, pendente confirmação de label na fonte real.
 - A resposta contém `winners`; o contrato do coletor seleciona exclusivamente campos da rodada definidos na migration.
 - Supabase CLI foi executada via `npx` no Ubuntu WSL; o projeto `axlvtntjjsciqgtfitcv` foi vinculado e a migration `202612060001` foi aplicada ao ambiente Supabase production. `migration list --remote` confirmou a versão aplicada.
-- Ainda não há `SUPABASE_SERVICE_ROLE_KEY` configurada no Render. A chave `sb_publishable` fornecida pelo responsável é pública e não substitui a credencial de servidor exigida pelo coletor; não foi adicionada ao repositório.
+- Ainda não há credencial de servidor configurada no Render. O responsável localizou uma chave `sb_secret`; ela não foi compartilhada nem adicionada ao repositório. O código suporta `sb_secret` pelo cabeçalho `apikey` e a chave legada `service_role` via `apikey` e Bearer.
 - Teste PostgREST real e coleta real estão pendentes da configuração segura da credencial no Render. `COLLECTOR_ENABLED=false` permanece aplicado.
 - Fixtures sintéticas são usadas somente nos testes automatizados e são identificadas como fixtures; nunca apresentá-las como rodadas reais.
-- `php tests/run.php` executado na imagem PHP 8.3 reportou 17 testes aprovados; build Docker e smoke com coletor desativado passaram.
+- `php tests/run.php` executado na imagem PHP 8.3 reportou 18 testes aprovados; build Docker e smoke com coletor desativado passaram.
 - A migration foi aplicada em um container PostgreSQL 16 isolado de teste; checks, idempotência da chave e persistência de fixture sintética após restart foram verificados. Isso não equivale a teste Supabase real.
 - `render.yaml` passou parse YAML/checagem estática; URL pública do projeto Supabase está configurada e a chave de servidor continua `sync: false`. Render CLI não está disponível para validar Blueprint ou revisão do deploy.
 

@@ -53,12 +53,12 @@ Supervisor gerencia HTTP, worker de diagnóstico e worker coletor. O coletor per
 
 ## Supabase
 
-1. Configure um projeto Supabase.
-2. Execute `supabase/migrations/202612060001_create_roulette_rounds.sql` no SQL Editor do projeto.
-3. Configure `SUPABASE_URL` e `SUPABASE_SERVICE_ROLE_KEY` apenas em ambiente privado (Render Environment ou `.env` local ignorado pelo Git).
+1. Configure um projeto Supabase. No projeto production atual, a migration `202612060001` já foi aplicada pela CLI.
+2. Para outro projeto, aplique `supabase/migrations/202612060001_create_roulette_rounds.sql` via CLI ou SQL Editor.
+3. Configure `SUPABASE_URL` e `SUPABASE_SERVICE_ROLE_KEY` apenas em ambiente privado (Render Environment ou `.env` local ignorado pelo Git). Aceita chave `sb_secret_...` ou a legada `service_role`; nunca use `sb_publishable`.
 4. Confirme permissões e tabela; só então defina `COLLECTOR_ENABLED=true`.
 
-Mais detalhes em [docs/DEPLOY.md](docs/DEPLOY.md). O projeto-ref informado para a CLI é `axlvtntjjsciqgtfitcv`; a CLI não está instalada neste WSL no momento.
+Mais detalhes em [docs/DEPLOY.md](docs/DEPLOY.md). A CLI foi executada via `npx` e vinculada ao projeto-ref `axlvtntjjsciqgtfitcv`.
 
 ## Arquitetura e planejamento
 

@@ -111,10 +111,17 @@ final class SupabaseRoundRepository implements RoundRepository
     /** @return array<string, string> */
     private function headers(): array
     {
-        return [
+        $headers = [
             'Accept' => 'application/json',
             'apikey' => $this->serviceRoleKey,
-            'Authorization' => 'Bearer ' . $this->serviceRoleKey,
         ];
+
+        // Supabase's newer sb_secret keys are opaque API keys, not JWTs.
+        // Legacy service_role keys still need to be sent as a Bearer token.
+        if (!str_starts_with($this->serviceRoleKey, 'sb_secret_')) {
+            $headers['Authorization'] = 'Bearer ' . $this->serviceRoleKey;
+        }
+
+        return $headers;
     }
 }

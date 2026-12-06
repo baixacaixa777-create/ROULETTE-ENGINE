@@ -4,7 +4,7 @@
 
 1. Projeto Supabase production `axlvtntjjsciqgtfitcv` está vinculado à CLI via `npx`; `supabase/migrations/202612060001_create_roulette_rounds.sql` já foi aplicado com `db push --remote`.
 2. `migration list --remote` confirmou a migration `202612060001` no ambiente remoto. A aplicação em PostgreSQL de teste validou checks e idempotência; não foi feito upsert de rodada real no Supabase.
-4. Em **Project Settings → API**, obtenha a URL do projeto e a chave `service_role`/secret. A chave tem privilégios elevados: não a coloque em `.env.example`, SQL público, logs, Git ou conversa.
+4. Em **Project Settings → API Keys**, use a chave secreta `sb_secret_...` (recomendada) ou a chave legada `service_role`. Não use `sb_publishable_...`. A chave de servidor tem privilégios elevados: não a coloque em `.env.example`, SQL público, logs, Git ou conversa.
 5. Configure em ambiente privado:
    - `SUPABASE_URL=https://<project-ref>.supabase.co`
    - `SUPABASE_SERVICE_ROLE_KEY=<secret>`
@@ -31,7 +31,7 @@ Na máquina atual, a migration já está aplicada em production. Antes de futura
 
 1. Publique a branch `main` e conecte o repositório via **New + → Blueprint**.
 2. Revise `render.yaml`; o serviço mantém Docker Free, `healthCheckPath: /health` e `COLLECTOR_ENABLED=false`.
-3. `SUPABASE_URL` está no Blueprint. Configure `SUPABASE_SERVICE_ROLE_KEY` no ambiente privado do serviço. A chave publishable `sb_publishable` não substitui a credencial de servidor exigida pelo coletor; nunca a coloque em commit/chat.
+3. `SUPABASE_URL` está no Blueprint. Configure `SUPABASE_SERVICE_ROLE_KEY` no ambiente privado do serviço com `sb_secret_...` ou a chave legada `service_role`. A chave publishable `sb_publishable` não substitui a credencial de servidor; nunca coloque a chave secreta em commit/chat.
 4. O commit `640134b` foi enviado à branch `main`; confirme no Dashboard Render se a nova revisão terminou o deploy. Render CLI não está disponível para validar a revisão de forma automatizada.
 5. Mantenha `COLLECTOR_ENABLED=false` até inserir a chave secreta e validar acesso PostgREST. Só então habilite explicitamente, faça deploy/restart e confirme logs de coleta sem dados sensíveis.
 6. Verifique `/health`, `/status` e os logs estruturados. A API de health não verifica Supabase e continua retornando sem dependências externas.

@@ -345,6 +345,11 @@ $test('Supabase repository sends only sanitized rows and requests duplicate-igno
         'test-service-role-key'
     );
     assertSameValue(null, $repository->latestSettledAt('configured-table'), 'Empty database should have no checkpoint.');
+    assertSameValue(
+        'Bearer test-service-role-key',
+        $transport->calls[0]['headers']['Authorization'],
+        'Legacy service_role JWTs should remain supported as Bearer tokens.'
+    );
 
     $round = fixtureRound('fixture-supabase', 0, 'green', 'zero', '2026-01-01T00:00:00Z', '2026-01-01T00:00:50Z');
     $repository->persist([$round], new DateTimeImmutable('2026-01-01T00:01:00Z'));
@@ -363,6 +368,22 @@ $test('Supabase repository sends only sanitized rows and requests duplicate-igno
     );
     assertTrue(!str_contains((string) $insertCall['body'], 'winner'), 'Player/winner information must never be persisted.');
     assertTrue(str_ends_with($storedFields[0]['settled_at'], 'Z'), 'Timestamps must be serialized in UTC.');
+});
+
+$test('Supabase secret API keys are sent as apikey and not as Bearer JWTs', static function (): void {
+    $transport = new QueueTransport([
+        new HttpResponse(200, '[]'),
+    ]);
+    $repository = new SupabaseRoundRepository(
+        new RetryingHttpClient($transport, 1, 0),
+        'https://project.supabase.co',
+        'sb_secret_synthetic_test_key'
+    );
+
+    $repository->latestSettledAt('configured-table');
+    $headers = $transport->calls[0]['headers'];
+    assertSameValue('sb_secret_synthetic_test_key', $headers['apikey'], 'The secret API key belongs in the apikey header.');
+    assertTrue(!isset($headers['Authorization']), 'An opaque sb_secret key must not be sent as a JWT Bearer token.');
 });
 
 $test('Supabase checkpoint timestamps are normalized to UTC', static function (): void {

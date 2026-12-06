@@ -21,6 +21,8 @@
 - `/health` e `/status` no Render responderam HTTP 200 após o push; isso não confirma revisão implantada nem persistência.
 - Coleta continua desativada: falta configurar `SUPABASE_SERVICE_ROLE_KEY` privada no Render. A chave publishable fornecida não é uma credencial de servidor e não foi armazenada.
 - Teste real de PostgREST e observação de coleta continuam pendentes.
+- O responsável localizou uma chave `sb_secret` para o Render, sem compartilhá-la. O cliente foi ajustado para enviar essa chave opaca somente via `apikey`; a chave legada `service_role` continua compatível.
+- A alteração de compatibilidade passou em teste automatizado; suíte atual: 18 testes aprovados. Build Docker também passou.
 
 ## 2026-12-06 — validação 01.1
 
