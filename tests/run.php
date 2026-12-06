@@ -342,10 +342,10 @@ $test('automatic strategy selection remains off until OOS validation is sufficie
     assertSameValue(null, (new StrategyLab())->validatedNextSelection($rounds), 'Short histories cannot authorize automatic entries.');
 });
 
-$test('automatic selector returns only a multiplicity-adjusted OOS-qualified strategy', static function (): void {
+$test('automatic selector validates OOS signals from 200 held-out trials', static function (): void {
     $rounds = [];
     $origin = new DateTimeImmutable('2026-01-01T00:00:00Z');
-    for ($index = 0; $index < 1_100; $index++) {
+    for ($index = 0; $index < 410; $index++) {
         $settledAt = $origin->modify('+' . ($index * 60) . ' seconds');
         $rounds[] = new Round(
             'selector-validation-' . $index,
@@ -360,7 +360,7 @@ $test('automatic selector returns only a multiplicity-adjusted OOS-qualified str
     }
     $selection = (new StrategyLab())->validatedNextSelection($rounds);
     assertTrue(is_array($selection), 'A deliberately strong synthetic OOS signal should pass the statistical gate.');
-    assertTrue($selection['oos_rounds'] >= 500, 'Qualified selection must include the minimum OOS sample.');
+    assertTrue($selection['oos_rounds'] >= 200, 'Qualified selection must include the minimum OOS sample.');
     assertTrue($selection['adjusted_lower_bounds']['modo_risco'] > 1 / 3, 'Risk mode lower bound must clear its break-even rate.');
     assertTrue($selection['adjusted_lower_bounds']['modo_duplo'] > 2 / 3, 'Double mode lower bound must clear its break-even rate.');
 });
@@ -376,6 +376,7 @@ $test('operational Telegram templates use the requested CORVO messages', static 
     assertTrue(str_contains($formatter->corvoG1Win(5, 2, 4), 'WIN G1'), 'G1 template is available.');
     assertTrue(str_contains($formatter->corvoRed(), 'Encerrando ciclo'), 'RED template is available.');
     assertTrue(str_contains($formatter->corvoCycleReport(['wins_direct' => 2, 'wins_g1' => 1, 'losses' => 1]), 'Assertividade: 75,00%'), 'Cycle report computes cumulative accuracy.');
+    assertTrue(str_contains($formatter->apiUnavailable('roleta', 'stale_source_snapshot'), 'atualizar a fonte: roleta'), 'Source outage copy uses a direct, grammatical source label.');
     assertTrue(!method_exists($formatter, 'observedResult'), 'Generic observed-result Telegram message is removed.');
 });
 

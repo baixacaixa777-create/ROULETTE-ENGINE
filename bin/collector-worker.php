@@ -248,7 +248,7 @@ while ($running) {
             $bucket = intdiv(time(), 900);
             $publishUnavailableNotice(
                 'source-stale:' . $config->tableId . ':' . $bucket,
-                'a coleta da roleta',
+                'roleta',
                 'stale_source_snapshot'
             );
         }
@@ -287,6 +287,12 @@ while ($running) {
                     $baseRound = $baseline[array_key_last($baseline)];
                     $validatedSelection = $strategyLab->validatedNextSelection($baseline);
                     $ranked = $validatedSelection['ranked_columns'] ?? null;
+                    if ($validatedSelection === null) {
+                        Logger::log('info', 'No automatic entry: OOS validation criteria not met', [
+                            'history_round_count' => count($baseline),
+                            'minimum_oos_trials' => 200,
+                        ]);
+                    }
                     $initialized = $operationalCycle->advance(OperationalCycle::empty(), $baseRound, $ranked);
                     $cycleState = $initialized['state'];
                     $cycleStateRepository->append($baseRound->roundId, $cycleState, $baseRound->settledAt);
@@ -325,6 +331,19 @@ while ($running) {
                 }
                 $validatedSelection = $strategyLab->validatedNextSelection($prefix);
                 $ranked = $validatedSelection['ranked_columns'] ?? null;
+                if ($validatedSelection === null) {
+                    Logger::log('info', 'No automatic entry: OOS validation criteria not met', [
+                        'history_round_count' => count($prefix),
+                        'minimum_oos_trials' => 200,
+                    ]);
+                } else {
+                    Logger::log('info', 'Automatic entry passed OOS validation', [
+                        'strategy_id' => $validatedSelection['strategy_id'],
+                        'oos_rounds' => $validatedSelection['oos_rounds'],
+                        'modo_risco_lower_bound' => $validatedSelection['adjusted_lower_bounds']['modo_risco'],
+                        'modo_duplo_lower_bound' => $validatedSelection['adjusted_lower_bounds']['modo_duplo'],
+                    ]);
+                }
                 $gapDetected = false;
                 $lastSettledAt = $cycleState['last_settled_at'] ?? null;
                 if (is_string($lastSettledAt)) {
@@ -414,7 +433,7 @@ while ($running) {
         $failureFingerprint = hash('sha256', get_class($exception) . '|' . ($context['http_status'] ?? ''));
         $publishUnavailableNotice(
             'collector-error:' . $config->tableId . ':' . $failureFingerprint . ':' . intdiv(time(), 900),
-            'a coleta da roleta',
+            'roleta',
             get_class($exception)
         );
     }

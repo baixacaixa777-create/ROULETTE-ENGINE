@@ -196,7 +196,7 @@ final class TelegramFormatter
     {
         return $this->frame(
             '⚠️ <b>FONTE DE DADOS INDISPONÍVEL</b>',
-            'Não foi possível atualizar os dados de ' . self::escape($source) . ".\n" .
+            'Não foi possível atualizar a fonte: ' . self::escape($source) . ".\n" .
             'Referência técnica: ' . self::escape($errorCode),
             'Nenhum resultado foi inventado. A atualização será retomada em uma próxima consulta.'
         );

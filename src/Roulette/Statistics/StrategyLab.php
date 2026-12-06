@@ -95,7 +95,7 @@ final class StrategyLab
      * @param list<Round> $chronologicalRounds
      * @return array{strategy_id:string,ranked_columns:list<int>,oos_rounds:int,adjusted_lower_bounds:array{modo_risco:float,modo_duplo:float}}|null
      */
-    public function validatedNextSelection(array $chronologicalRounds, int $minimumOosTrials = 500): ?array
+    public function validatedNextSelection(array $chronologicalRounds, int $minimumOosTrials = 200): ?array
     {
         foreach ($chronologicalRounds as $round) {
             if (!$round instanceof Round) {
@@ -107,7 +107,7 @@ final class StrategyLab
         }
 
         $window = array_slice($chronologicalRounds, -1500);
-        if (count($window) < $minimumOosTrials + 30) {
+        if (count($window) < $minimumOosTrials * 2) {
             return null;
         }
 
