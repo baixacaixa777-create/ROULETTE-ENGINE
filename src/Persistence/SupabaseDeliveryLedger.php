@@ -64,8 +64,7 @@ final class SupabaseDeliveryLedger
             'Prefer' => 'resolution=ignore-duplicates,return=representation',
         ] + (str_starts_with($this->key, 'sb_secret_')
             ? []
-            : ['Authorization' => 'Bearer ' . $this->key]), '[' . $body . ']');
-
+            : ['Authorization' => 'Bearer ' . $this->key]), $body);
         try {
             $rows = json_decode($response->body, true, 32, JSON_THROW_ON_ERROR);
         } catch (JsonException $exception) {

@@ -748,6 +748,9 @@ $test('Supabase delivery ledger claims once and keeps the event key durable', st
     assertSameValue(false, $ledger->claim('deployment-ready:abcdef0', 'deployment_ready', ['deployment_id' => 'abcdef0']), 'Conflict-ignore response should suppress restart duplicates.');
     assertTrue(str_contains($transport->calls[0]['url'], '/rest/v1/simulation_runs?'), 'Durable claim must use the existing Supabase audit table.');
     assertTrue(str_contains($transport->calls[0]['headers']['Prefer'], 'resolution=ignore-duplicates'), 'Claim insertion must be idempotent.');
+    $insertPayload = json_decode((string) $transport->calls[0]['body'], true, 32, JSON_THROW_ON_ERROR);
+    assertSameValue(1, count($insertPayload), 'PostgREST insert body must be a one-row array, not nested.');
+    assertSameValue(hash('sha256', 'deployment-ready:abcdef0'), $insertPayload[0]['simulation_id'], 'Insert must submit the expected simulation ID.');
     assertTrue(!isset($transport->calls[0]['headers']['Authorization']), 'Opaque Supabase secrets must not be sent as Bearer tokens.');
 });
 

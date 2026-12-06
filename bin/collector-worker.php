@@ -5,6 +5,7 @@ declare(strict_types=1);
 require dirname(__DIR__) . '/src/bootstrap.php';
 
 use RouletteEngine\Collector\RoundCollector;
+use RouletteEngine\Infrastructure\Http\HttpException;
 use RouletteEngine\Infrastructure\Http\RetryingHttpClient;
 use RouletteEngine\Infrastructure\Http\StreamHttpTransport;
 use RouletteEngine\Persistence\SupabaseRoundRepository;
@@ -117,25 +118,46 @@ if (!$telegramIntervalValid) {
     }
 }
 
+$telegramErrorContext = static function (Throwable $exception): array {
+    $context = ['error_type' => get_class($exception)];
+    if ($exception instanceof HttpException) {
+        if ($exception->statusCode !== null) {
+            $context['http_status'] = $exception->statusCode;
+        }
+        if ($exception->responseBody !== null) {
+            $decoded = json_decode($exception->responseBody, true);
+            $description = is_array($decoded) && is_string($decoded['description'] ?? null)
+                ? $decoded['description']
+                : '';
+            if ($description !== '') {
+                $context['http_description'] = substr($description, 0, 240);
+            }
+        }
+    }
+    return $context;
+};
+
 $publishUnavailableNotice = static function (string $eventKey, string $sourceName, string $reference) use (
     &$telegram,
     &$telegramFormatter,
     $deliveryLedger,
     $telegramGate,
-    $telegramMinimumInterval
+    $telegramMinimumInterval,
+    $telegramErrorContext
 ): void {
     if ($telegram === null || $telegramFormatter === null) {
         return;
     }
     try {
-        if ($deliveryLedger->claim($eventKey, 'api_unavailable', ['source' => $sourceName])) {
+        $claimKey = 'notice:' . $eventKey;
+        if ($deliveryLedger->claim($claimKey, 'api_unavailable', ['source' => $sourceName])) {
             $telegram->publishHtml(
                 $telegramFormatter->apiUnavailable($sourceName, $reference),
                 $telegramFormatter->inlineKeyboard()
             );
         }
     } catch (Throwable $telegramException) {
-        Logger::log('error', 'Telegram source-status notice failed', ['error_type' => get_class($telegramException)]);
+        Logger::log('error', 'Telegram source-status notice failed', $telegramErrorContext($telegramException));
     }
 };
 
@@ -266,21 +288,23 @@ while ($running) {
             && $telegram !== null && $telegramFormatter !== null
             && preg_match('/\A[a-fA-F0-9]{7,64}\z/', $deploymentId) === 1) {
             try {
-                if ($deliveryLedger->claim('deployment-ready:' . strtolower($deploymentId), 'deployment_ready', [
+                $deploymentClaimKey = 'deployment-ready:' . strtolower($deploymentId);
+                $claimed = $deliveryLedger->claim($deploymentClaimKey, 'deployment_ready', [
                     'deployment_id' => strtolower($deploymentId),
                     'table_id' => $config->tableId,
                     'sample_size' => $observedAnalysis['sample_size'],
-                ])) {
+                ]);
+                if ($claimed) {
                     $telegram->publishHtml($telegramFormatter->deploymentReady(), $telegramFormatter->inlineKeyboard());
                     Logger::log('info', 'Deployment-ready Telegram announcement published');
                 }
                 $deploymentAnnouncementAttempted = true;
             } catch (Throwable $exception) {
-                Logger::log('error', 'Deployment-ready announcement failed', ['error_type' => get_class($exception)]);
+                Logger::log('error', 'Deployment-ready announcement failed', telegramErrorContext($exception));
             }
         }
     } catch (Throwable $exception) {
-        $context = ['error_type' => get_class($exception)];
+        $context = $telegramErrorContext($exception);
         if (property_exists($exception, 'statusCode')) {
             $context['http_status'] = $exception->statusCode;
         }

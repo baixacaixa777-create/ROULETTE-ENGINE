@@ -51,7 +51,9 @@ final class RetryingHttpClient
             if (!$retryable || $attempt === $this->maxAttempts) {
                 throw new HttpException(
                     'HTTP request returned a non-success status.',
-                    $response->statusCode
+                    $response->statusCode,
+                    null,
+                    substr($response->body, 0, 4096)
                 );
             }
 
