@@ -66,15 +66,22 @@ final class ColumnResearchService
         }
 
         $history = $this->rounds->latestRounds($tableId, $historyLimit);
-        $evaluations = (new StrategyLab())->evaluate(
+        if ($history === []) {
+            throw new \RuntimeException('Strategy evaluation requires persisted source history.');
+        }
+        $research = (new ResearchEvaluationEngine($this->columns, new StrategyLab()))->evaluate(
             $history,
             $minimumTrainingRounds,
             $randomBaselineRuns,
             $seed
         );
+        $evaluations = $research['strategy_lab'];
         $createdAt = (new \DateTimeImmutable('now', new \DateTimeZone('UTC')))->format(DATE_ATOM);
 
-        foreach ($evaluations as $evaluation) {
+        foreach ($evaluations as $index => $evaluation) {
+            $currentProjection = $research['next_round_projection']['strategies'][$evaluation['strategy_id']] ?? null;
+            $evaluation['latest_projection'] = $currentProjection;
+            $evaluations[$index] = $evaluation;
             $this->simulations->append([
                 'simulation_id' => bin2hex(random_bytes(16)),
                 'table_id' => $tableId,
@@ -95,6 +102,9 @@ final class ColumnResearchService
                     'random_baseline' => $evaluation['random_baseline'],
                     'theoretical_comparison' => $evaluation['theoretical_comparison'],
                     'warning' => $evaluation['warning'],
+                    'historical_analysis' => $research['historical_analysis'],
+                    'latest_observed_round_id' => $history[array_key_last($history)]->roundId,
+                    'latest_projection' => $currentProjection,
                 ],
             ]);
         }

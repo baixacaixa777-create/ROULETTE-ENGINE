@@ -1,6 +1,6 @@
 # Roadmap
 
-Escopo autorizado pelo responsável: implementar plataforma estatística modular, backtests, simulações exclusivamente virtuais, relatórios Telegram descritivos e dashboard administrativo protegido. Preservar serviços existentes. Não executar apostas reais, não alegar capacidade preditiva e não alterar banco Supabase production. Este documento é a memória persistente do estado/pendências.
+Escopo autorizado pelo responsável: plataforma estatística modular, backtests, projeções por hipótese, simulações virtuais, relatórios Telegram e dashboard administrativo protegido. Preservar serviços existentes. Não executar apostas reais nem alterar Supabase production sem autorização específica. Este documento é a memória persistente do estado/pendências.
 
 ## Etapa 01 — infraestrutura
 
@@ -68,14 +68,14 @@ Escopo autorizado pelo responsável: implementar plataforma estatística modular
 
 ## CORVO IA — evolução V2 (validada; deploy Render autorizado)
 
-- [x] `StrategyLab` avalia separadamente oito hipóteses e dois modos de exposição: MODO RISCO (uma coluna) e MODO DUPLO (duas colunas).
+- [x] `StrategyLab` avalia separadamente dez hipóteses e dois modos de exposição: MODO RISCO (uma coluna) e MODO DUPLO (duas colunas).
 - [x] Walk-forward expansivo: cada decisão recebe somente observações anteriores; treinamento inicial separado da cauda fora da amostra.
 - [x] Métricas diretas/G1 contabilizam stakes, acertos, perdas, ROI, drawdown e intervalos exploratórios; G1 fica exclusivamente virtual e registra ciclos/rodadas usados.
 - [x] Referência de roleta europeia (`12/37` por coluna; ROI teórico `-1/37`) e Monte Carlo de escolhas aleatórias uniformes na mesma amostra OOS. Comparações não são previsões nem demonstram vantagem.
 - [x] TelegramFormatter produz mensagens HTML profissionais em português, com identidade CORVO, templates descritivos/virtuais e botões opcionais de estatísticas/metodologia.
-- [x] TelegramNotificationGate suprime conteúdo duplicado e limita frequência em processo; sem persistência local ou garantia de deduplicação entre reinícios.
-- [x] Validar a implementação V2 com testes automatizados e build/smoke Docker local. Não fazer deploy nem alterar Supabase production nesta etapa.
-- [ ] Enviar a V2 à branch `main` para deploy Render autorizado, preservando todas as variáveis e secrets já configurados; confirmar `/health` e `/status` depois do push.
+- [x] TelegramNotificationGate limita frequência em processo; SupabaseDeliveryLedger persiste chaves idempotentes entre reinícios.
+- [x] Validar a implementação V2 com testes automatizados e build/smoke Docker local.
+- [x] V2 commitada na `main` no commit `7f388e4`; nenhuma variável ou secret do Render foi alterada.
 - Hipóteses são operacionalizações pesquisáveis dos ebooks, não promessas dos autores: alternância com interruptor = padrão A-B-A-X; camuflados usa grupos numéricos transcritos e interseção nos três resultados anteriores; exclusão avalia a coluna omitida. Definições e limitações estão em `docs/ARCHITECTURE.md`.
 - Destino confirmado: projeto `axlvtntjjsciqgtfitcv`, production. Antes da execução: migration 001 presente e 98 linhas em `roulette_rounds`. Aplicadas exclusivamente 002/003; `migration list --remote` confirmou 001, 002 e 003.
 - Após aplicação: 99 linhas em `roulette_rounds` (uma nova linha durante a janela de coleta), `column_mismatch_count=0`, 3 zeros com coluna NULL, 96 resultados 1–36 com coluna válida; coluna gerada STORED, constraint validada e índice presente.
@@ -85,12 +85,23 @@ Escopo autorizado pelo responsável: implementar plataforma estatística modular
 - Commit `eda2e5a` enviado à `main` para deploy Render. Após o push, `/health` e `/status` responderam HTTP 200; isso não comprova qual revisão está ativa. Render CLI indisponível e Dashboard sem sessão autenticada.
 - O usuário confirmou a rotação da credencial temporária exibida pelo comando dry-run. Não repetir nem registrar credenciais.
 - A fonte observada informa resultados, não estado confirmado de abertura/fechamento de apostas. Não assumir timer ou duração fixa.
-- Backtest/simulação recebem callback de decisão do chamador; não há recomendação embutida.
+- Backtest/simulação recebem callback explícito; projeções atuais são resultados de regras independentes e identificadas.
 - Resultados analisados são observados da fonte; fixtures não são resultados reais. A janela observada é recente e não garante histórico completo.
 
 ## Limites operacionais permanentes
 
-- Apostas reais, execução automatizada, sinais e recomendações não fazem parte do escopo.
-- Frequência histórica não é probabilidade futura; não fabricar assertividade nem apresentar fixtures como observações reais.
+- Execução automatizada de apostas reais está fora do escopo.
+- Não fabricar assertividade nem apresentar fixtures como observações reais. Projeções e recomendações de pesquisa devem identificar hipótese, rodada-base, modo e métricas avaliadas.
 - Migrations de produção, credenciais, permissões externas e configuração de secrets exigem ação privada e autorização específica do responsável.
 - Validar SQL somente em PostgreSQL isolado e documentar pendência de aplicação remota.
+
+## CORVO IA V3 — projeções e ciclo persistente (implementação local)
+
+- [x] Motor combinado registra análise histórica, walk-forward OOS, métricas separadas, baseline aleatório e referência teórica.
+- [x] Projeta ranking de colunas por hipótese sobre a última rodada consolidada; saída identifica rodada-base e separa MODO RISCO/MODO DUPLO.
+- [x] Dashboard GET inclui projeções somente com fonte atualizada; `POST /admin/research` executa análise detalhada protegido por Bearer.
+- [x] Worker suspende publicação de análise/projeção com fonte stale ou checkpoint regressivo; Telegram tem template HTML de projeções.
+- [x] Ledger persistente de idempotência usa chave determinística em `simulation_runs`, sem migration adicional; `PerformanceTracker` omite esses registros administrativos.
+- [x] Validação final: 37 testes em PHP 8.3, lint em 40 arquivos PHP, migrations 001–003 em PostgreSQL 16 isolado, claim idempotente confirmado, Docker build e smoke `/health`/`/status` 200 e `/admin/research` 401 sem token.
+- [x] Revisão final do diff; `render.yaml` intacto, `EBOOKS/` local preservado e fora do deploy.
+- [ ] Confirmar no Render a revisão implantada e `/health`/`/status` após push.

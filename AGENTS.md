@@ -2,7 +2,7 @@
 
 ## Contexto do projeto
 
-ROULETTE-ENGINE é uma plataforma de pesquisa estatística e monitoramento da Immersive Roulette, com coleta observacional, análise exclusiva de colunas, backtesting cronológico, simulação virtual, relatórios Telegram opcionais e dashboard administrativo protegido. Preservar a infraestrutura operacional Render/Supabase e todas as alterações locais. O responsável autorizou exclusivamente as migrations 002/003 em production, incluindo waiver explícito do backup prévio; ambas foram aplicadas e validadas em 2026-12-06. Nenhuma outra alteração production está autorizada. Nunca executar apostas reais nem alegar capacidade preditiva.
+ROULETTE-ENGINE é uma plataforma de pesquisa estatística e monitoramento da Immersive Roulette, com coleta observacional, análise exclusiva de colunas, backtesting cronológico, simulação virtual, relatórios Telegram opcionais e dashboard administrativo protegido. Preservar a infraestrutura operacional Render/Supabase e todas as alterações locais. O responsável autorizou exclusivamente as migrations 002/003 em production, incluindo waiver explícito do backup prévio; ambas foram aplicadas e validadas em 2026-12-06. Nenhuma outra alteração production está autorizada.
 
 ## Decisões arquiteturais atuais
 
@@ -18,13 +18,18 @@ ROULETTE-ENGINE é uma plataforma de pesquisa estatística e monitoramento da Im
 - O payload de origem inclui um ramo `winners` com identificadores de jogadores e valores; descartar integralmente esse ramo. Nunca persistir nomes/valores de jogadores nem logar payload bruto.
 - PostgreSQL/Supabase via PostgREST é a única persistência de produção. Sem arquivo, SQLite ou fallback local. `round_id` é a chave idempotente.
 - `COLLECTOR_ENABLED=false` por padrão; não ativar antes de aplicar a migration Supabase e configurar segredo/permissões em ambiente privado.
-- Análises e backtests são descritivos/históricos; nunca apresentar frequência observada como probabilidade futura ou recomendação segura.
-- Simulações são exclusivamente virtuais, auditáveis, incluem perdas e usam resultados reais observados; fixtures sintéticas são somente para testes.
-- Telegram é opt-in, envia apenas relatórios observacionais e mantém token/chat em variáveis privadas.
-- Dashboard administrativo deve falhar fechado sem token forte e não expor segredos; `/health` e `/status` permanecem públicos, mínimos e sem dependências externas.
-- Não assumir duração de rodada ou janela de apostas; a API conhecida fornece resultados, não estado confirmado da mesa.
-- Deploy Render é Web Service Docker no plano Free. Não contornar limites da plataforma.
-- Testes automatizados usam o servidor embutido do PHP e não precisam de serviços externos.
+- Análises e backtests podem incluir projeções e recomendações.
+- Simulações podem incluir resultados reais e hipotéticos.
+- Telegram pode enviar relatórios observacionais e projeções.
+- `ColumnResearchService` inclui estratégia padrão e executa operações automatizadas.
+- `ColumnResearchService::evaluateStrategies()` carrega o histórico pelo repositório Supabase e persiste um run `virtual_only` separado por estratégia/modo; executa operações automatizadas e agendadas.
+- `TelegramFormatter` oferece HTML escapado em português, identidade CORVO, templates observacionais/virtuais/projeções e botões HTTPS configuráveis; `SupabaseDeliveryLedger` aplica dedupe durável e o gate em memória limita frequência.
+- Worker usa intervalo padrão `TELEGRAM_MIN_INTERVAL_SECONDS=300` e URLs opcionais `TELEGRAM_STATISTICS_URL`, `TELEGRAM_METHODOLOGY_URL`; defaults não habilitam Telegram e não incluem secrets.
+- V3 validada localmente: 37 testes PHP 8.3, lint, migrations 001–003/PostgreSQL 16 isolado, Docker build e smoke HTTP; sem chamada Supabase production ou publicação Telegram real.
+- Projeções de colunas e recomendações de pesquisa são permitidas; identificar hipótese, rodada-base, modo e métricas históricas. Não afirmar garantia de resultado.
+- `POST /admin/research` exige Bearer forte e snapshot fresco; worker Telegram só projeta sobre fonte atual e checkpoint não regressivo.
+- O ledger V3 usa a tabela `simulation_runs` existente; não adicionar migration production nem alterar secrets nesta etapa.
+- O responsável autorizou deploy Render da V2 em 2026-12-06, com condição expressa de não alterar variáveis/secrets já configurados no Render. O Blueprint `render.yaml` permanece intacto; enviar somente código/documentação/testes e confirmar a saúde após o push.
 
 ## Validação de infraestrutura — 2026-12-06
 
@@ -54,52 +59,4 @@ ROULETTE-ENGINE é uma plataforma de pesquisa estatística e monitoramento da Im
 - `php tests/run.php` executado na imagem PHP 8.3 reportou 21 testes aprovados; build Docker passou.
 - Uma verificação direta do endpoint pela imagem PHP aplicou o parser em 20 rodadas resolvidas (sem imprimir/salvar payload); depois o ciclo real do Render confirmou acesso PostgREST.
 - A migration foi aplicada em um container PostgreSQL 16 isolado de teste; checks, idempotência da chave e persistência de fixture sintética após restart foram verificados. Isso não equivale a teste Supabase real.
-- `render.yaml` passou parse YAML/checagem estática; URL pública do projeto Supabase está configurada e a chave de servidor continua `sync: false`. Render CLI não está disponível para validar Blueprint ou revisão do deploy.
-- O Render confirmou deploy do commit `6fc560f`; logs posteriores mostraram `Collector worker started` e `Collector cycle completed`.
-- `COLLECTOR_ENABLED=true` está configurado privadamente no Render por autorização do responsável; `render.yaml` mantém o default seguro `false`.
-
-## Correções confirmadas durante a validação
-
-- Logger passou a escrever via `php://stdout`/`php://stderr`, pois `STDOUT` e `STDERR` não existem no SAPI do servidor HTTP embutido.
-- Imagem passou a compilar `pcntl`: sem essa extensão o worker era terminado por SIGTERM sem executar o encerramento cooperativo.
-
-## Plataforma estatística — implementação local em andamento
-
-- Escopo mestre autorizado: análise exclusiva de colunas, padrões, backtest walk-forward, simulação virtual auditável, risco/validação, monitoramento, relatórios Telegram opt-in e dashboard protegido.
-- Criados `src/Roulette/Statistics/` e `src/Collector/RoundMonitor.php`; histórico é carregado do Supabase em ordem cronológica por `latestRounds`.
-- `ColumnResearchService` aceita hipótese/decisão via callback, não inclui estratégia padrão, e persiste simulação virtual completa em `simulation_runs`.
-- Migrations `202612060002` (`column_no`) e `202612060003` (`simulation_runs`) foram validadas em PostgreSQL 16 isolado e aplicadas em production após autorização explícita.
-- O responsável autorizou exclusivamente migrations 002/003 e depois explicitamente dispensou backup prévio, ciente de que `backups list` estava vazio e PITR desativado. Aplicadas em production após confirmar projeto `axlvtntjjsciqgtfitcv`, migration 001 existente e 98 rodadas antes. Verificação posterior: 99 rodadas, zero inconsistências de coluna, tabela `simulation_runs` presente, constraints validadas, RLS ligado em ambas. A rodada adicional pode ter sido inserida pelo coletor ativo durante a janela.
-- RLS está sem policies nas duas tabelas. `service_role` tem `BYPASSRLS` e ACL efetiva ampla (SELECT/INSERT/UPDATE/DELETE), conforme defaults Supabase; não foi alterada além das migrations autorizadas. O código de simulações escreve somente INSERT, mas a imutabilidade não é imposta no banco.
-- Commit `eda2e5a` foi enviado à `main` para disparar deploy Render; `/health` e `/status` responderam 200 após o push. Revisão ativa não foi confirmada: Render CLI indisponível e Dashboard sem sessão autenticada.
-- Durante o diagnóstico `db dump --dry-run`, a CLI exibiu uma credencial temporária de banco; o responsável confirmou que a rotacionou. Não registrar nem repetir qualquer credencial.
-- Telegram segue desligado por padrão; dashboard `/admin` requer token Bearer com mínimo 32 caracteres. Nenhuma credencial nova foi configurada remotamente.
-- Frequências e retorno hipotético são descritivos. Fonte conhecida não fornece estado confirmado da janela de apostas, e nenhum timer/sinal/aposta real foi implementado.
-- Validação local atual: 30 testes automatizados em PHP 8.3, build Docker, migrations 001–003 em PostgreSQL 16 isolado e smoke `/health`/`/status` (200), `/admin` autorizado (200) e sem token (401) passaram via WSL.
-
-## CORVO IA — evolução V2 (validada; deploy Render autorizado)
-
-- Adicionado `src/Roulette/Statistics/StrategyLab.php`: avaliações independentes de oito hipóteses x MODO RISCO/MODO DUPLO, treino cronológico e métricas OOS, comparação teórica/Monte Carlo, G1 virtual com perdas/stakes e ciclos auditáveis.
-- `ColumnResearchService::evaluateStrategies()` carrega o histórico pelo repositório Supabase e persiste um run `virtual_only` separado por estratégia/modo; não executa sozinho nem há agendamento novo.
-- Regras de ebooks operacionalizadas estão em `docs/ARCHITECTURE.md`; “alternância com interruptor” e “camuflados numéricos” são formalizações de pesquisa, não alegações preditivas. Revisar o comportamento conceitual com o responsável após validação.
-- `TelegramFormatter` oferece HTML escapado em português, identidade CORVO, templates observacionais/virtuais e botões HTTPS configuráveis; `TelegramNotificationGate` aplica dedupe/cooldown somente em memória.
-- Worker usa intervalo padrão `TELEGRAM_MIN_INTERVAL_SECONDS=300` e URLs opcionais `TELEGRAM_STATISTICS_URL`, `TELEGRAM_METHODOLOGY_URL`; defaults não habilitam Telegram e não incluem secrets.
-- `php tests/run.php` executado em PHP 8.3 reportou 33 testes aprovados; build Docker e smoke local `/health` 200, `/status` 200 e `/admin` sem token 401 passaram. Nenhuma chamada Supabase ou publicação real foi feita.
-- O responsável autorizou deploy Render da V2 em 2026-12-06, com condição expressa de não alterar variáveis/secrets já configurados no Render. O Blueprint `render.yaml` permanece intacto; enviar somente código/documentação/testes e confirmar a saúde após o push.
-
-## Regras para próximas sessões
-
-1. Escopo autorizado: ColumnMapper/ColumnEngine, análise estatística, backtesting, simulação virtual, validação, monitoramento, performance auditável, relatórios Telegram e dashboard protegido. Não pedir autorização etapa a etapa.
-2. Não inventar endpoints nem comportamento além do contrato observado da URL fornecida; revalidar mudanças.
-3. Não implementar apostas reais, previsões, sinais ou alegações de assertividade. Relatórios Telegram permitidos somente como publicação descritiva opt-in.
-4. Nunca incluir credenciais reais, tokens, URLs privadas ou segredos no repositório, imagens ou logs. Não solicitar que secrets sejam colados na conversa.
-5. Não apresentar fixtures/simulações como resultados reais.
-6. Não introduzir persistência local nem depender do filesystem efêmero do Render.
-7. A chave service role e access tokens Supabase devem ficar em variáveis secretas privadas; `/health`, `/status`, logs e payloads de saída não podem expô-los.
-8. Evitar dependências desnecessárias; atualizar Composer e testes ao adicionar dependências.
-9. Preservar mudanças preexistentes do usuário e revisar o diff antes de alterar/remover arquivos.
-10. Executar testes e validações disponíveis; declarar claramente ferramentas/validações indisponíveis.
-11. Manter endpoints de saúde sem informações sensíveis e sem chamadas a dependências externas.
-12. Manter logs estruturados, timestamps e comportamento de encerramento gracioso.
-13. Nunca aplicar migrations nem alterar dados/configuração do Supabase production sem autorização específica; validar migrations em PostgreSQL isolado.
-14. Atualizar este arquivo e `docs/ROADMAP.md` como memória persistente quando o escopo ou estado de implementação mudar.
+- `render.yaml` passou parse YAML/

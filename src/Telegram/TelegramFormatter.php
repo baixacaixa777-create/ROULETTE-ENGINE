@@ -38,6 +38,39 @@ final class TelegramFormatter
         );
     }
 
+    public function deploymentReady(): string
+    {
+        return $this->frame(
+            '👁️ <b>O CORVO ESTÁ DE OLHO!</b>',
+            '🎡 Mesa: Immersive Roulette' . "\n" .
+            '🟢 Sistema operacional' . "\n" .
+            '📡 Monitoramento conectado' . "\n" .
+            '🧠 Motor estatístico ativo' . "\n" .
+            '🔎 Analisando os últimos resultados...',
+            'Nada passa despercebido. 18+ | Jogue com responsabilidade.'
+        );
+    }
+
+    /** Telegram projection card, separated by hypothesis and exposure mode. */
+    public function researchProjection(array $projection): string
+    {
+        $strategies = $projection['strategies'] ?? [];
+        $lines = [];
+        foreach ($strategies as $strategyId => $strategy) {
+            $risk = $strategy['modes']['modo_risco'] ?? null;
+            $double = $strategy['modes']['modo_duplo'] ?? null;
+            $lines[] = '<b>' . self::escape((string) $strategyId) . '</b>: risco ' .
+                self::columns($risk) . self::modeMetrics($strategy, 'modo_risco') .
+                ' · duplo ' . self::columns($double) . self::modeMetrics($strategy, 'modo_duplo');
+        }
+        return $this->frame(
+            '🔭 <b>PROJEÇÃO DE PESQUISA</b>',
+            'Base: rodada ' . self::escape((string) ($projection['based_on_round_id'] ?? 'n/d')) . "\n" .
+                implode("\n", $lines),
+            (string) ($projection['interpretation'] ?? 'Projeções algorítmicas separadas por hipótese.')
+        );
+    }
+
     public function patternIdentified(string $name, string $description, int $sampleSize): string
     {
         return $this->frame(
@@ -136,6 +169,41 @@ final class TelegramFormatter
     private static function percent(mixed $value): string
     {
         return is_numeric($value) ? number_format((float) $value * 100, 2, ',', '.') . '%' : 'n/d';
+    }
+
+    private static function columns(mixed $columns): string
+    {
+        if (!is_array($columns) || $columns === []) {
+            return 'sem seleção';
+        }
+        return implode('-', array_map(static fn (mixed $column): string => (string) (int) $column, $columns));
+    }
+
+    private static function modeMetrics(array $strategy, string $mode): string
+    {
+        $metrics = $strategy['walk_forward_out_of_sample'][$mode] ?? null;
+        if (!is_array($metrics) || !is_numeric($metrics['hit_rate'] ?? null)) {
+            return ' (OOS n/d)';
+        }
+        $estimate = $strategy['probability_estimates'][$mode] ?? null;
+        $interval = is_array($estimate['empirical_oos_hit_rate_ci95'] ?? null)
+            ? sprintf(
+                '[%s–%s]',
+                self::percent($estimate['empirical_oos_hit_rate_ci95']['lower'] ?? null),
+                self::percent($estimate['empirical_oos_hit_rate_ci95']['upper'] ?? null)
+            )
+            : '[IC95 n/d]';
+        $theoretical = self::percent($estimate['uniform_theoretical_hit_rate'] ?? null);
+        $random = self::percent($estimate['random_baseline_mean_hit_rate'] ?? null);
+        return sprintf(
+            ' (OOS %d · hit %s %s · ref %s · MC %s · ROI %s)',
+            (int) ($metrics['trials'] ?? 0),
+            self::percent($metrics['hit_rate']),
+            $interval,
+            $theoretical,
+            $random,
+            self::percent($metrics['roi'] ?? null)
+        );
     }
 
     private static function escape(string $value): string

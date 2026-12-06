@@ -25,8 +25,7 @@ final class AdminDashboardController
 
     public function show(?string $authorization): void
     {
-        if (strlen($this->adminToken) < 32 || !is_string($authorization)
-            || !hash_equals('Bearer ' . $this->adminToken, $authorization)) {
+        if (!$this->isAuthorized($authorization)) {
             Response::json(401, ['status' => 'unauthorized']);
             return;
         }
@@ -37,6 +36,9 @@ final class AdminDashboardController
                 $latest = $this->repository->latestSettledAt($this->tableId);
                 $database['reachable'] = true;
                 $database['latest_settled_at'] = $latest?->format(DATE_ATOM);
+                $database['latest_age_seconds'] = $latest === null
+                    ? null
+                    : max(0, (new DateTimeImmutable('now', new DateTimeZone('UTC')))->getTimestamp() - $latest->getTimestamp());
             } catch (\Throwable) {
                 $database['reachable'] = false;
             }
@@ -52,22 +54,17 @@ final class AdminDashboardController
                 $performance['error'] = true;
             }
         }
-        $analysis = ['available' => $this->repository !== null, 'window' => null, 'error' => false];
-        if ($this->repository !== null) {
-            try {
-                $windowSize = filter_var(getenv('ANALYSIS_WINDOW_SIZE') ?: '100', FILTER_VALIDATE_INT);
-                if ($windowSize === false || $windowSize < 1 || $windowSize > 5000) {
-                    throw new \InvalidArgumentException('ANALYSIS_WINDOW_SIZE is invalid.');
-                }
-                $analysis['window'] = (new ColumnEngine())->analyze(
-                    $this->repository->latestRounds($this->tableId, $windowSize),
-                    $windowSize
-                );
-            } catch (\Throwable) {
-                $analysis['error'] = true;
-            }
+        $staleAfter = filter_var(getenv('COLLECTOR_STALE_AFTER_SECONDS') ?: '180', FILTER_VALIDATE_INT);
+        if ($staleAfter === false || $staleAfter < 30 || $staleAfter > 86_400) {
+            $staleAfter = 180;
         }
-        $sourceStatus = ['configured' => $this->source !== null, 'reachable' => null, 'round_count' => null, 'latest_age_seconds' => null];
+        $sourceStatus = [
+            'configured' => $this->source !== null,
+            'reachable' => null,
+            'round_count' => null,
+            'latest_age_seconds' => null,
+            'fresh' => false,
+        ];
         if ($this->source !== null) {
             try {
                 $observed = $this->source->fetch();
@@ -77,9 +74,69 @@ final class AdminDashboardController
                 $sourceStatus['latest_age_seconds'] = $latestObserved === null
                     ? null
                     : max(0, (new DateTimeImmutable('now', new DateTimeZone('UTC')))->getTimestamp() - $latestObserved->getTimestamp());
+                $persistedFresh = is_int($database['latest_age_seconds'] ?? null)
+                    && $database['latest_age_seconds'] <= $staleAfter;
+                $sourceStatus['fresh'] = $latestObserved !== null
+                    && $sourceStatus['latest_age_seconds'] <= $staleAfter
+                    && $persistedFresh;
             } catch (\Throwable) {
                 $sourceStatus['reachable'] = false;
             }
+        }
+
+        $analysis = [
+            'available' => $this->repository !== null,
+            'window' => null,
+            'error' => false,
+            'suspended' => !$sourceStatus['fresh'],
+        ];
+        $nextRoundProjection = null;
+        if ($this->repository !== null && $sourceStatus['fresh']) {
+            try {
+                $windowSize = filter_var(getenv('ANALYSIS_WINDOW_SIZE') ?: '100', FILTER_VALIDATE_INT);
+                if ($windowSize === false || $windowSize < 1 || $windowSize > 5000) {
+                    throw new \InvalidArgumentException('ANALYSIS_WINDOW_SIZE is invalid.');
+                }
+                $history = $this->repository->latestRounds($this->tableId, $windowSize);
+                $analysis['window'] = (new ColumnEngine())->analyze($history, $windowSize);
+                if ($history !== []) {
+                    $latest = $history[array_key_last($history)];
+                    $nextRoundProjection = [
+                        'mode' => 'research_projection',
+                        'based_on_round_id' => $latest->roundId,
+                        'based_on_settled_at' => $latest->settledAt->format(DATE_ATOM),
+                        'strategies' => (new \RouletteEngine\Roulette\Statistics\StrategyLab())->nextSelections($history),
+                    ];
+                }
+            } catch (\Throwable) {
+                $analysis['error'] = true;
+            }
+        }
+
+        $strategyEvaluations = [];
+        foreach ($performance['runs'] ?? [] as $run) {
+            $metrics = $run['metrics'] ?? [];
+            if (($metrics['evaluation_type'] ?? null) !== 'strategy_lab_walk_forward') {
+                continue;
+            }
+            $strategyId = (string) ($metrics['strategy_id'] ?? 'unknown');
+            $modeId = (string) ($metrics['mode_id'] ?? 'unknown');
+            $strategyEvaluations[$strategyId] ??= [
+                'hypothesis' => $metrics['hypothesis'] ?? $strategyId,
+                'modes' => [],
+            ];
+            if (isset($strategyEvaluations[$strategyId]['modes'][$modeId])) {
+                continue;
+            }
+            $strategyEvaluations[$strategyId]['modes'][$modeId] = [
+                'label' => $metrics['mode_label'] ?? $modeId,
+                'selection_size' => $metrics['selection_size'] ?? null,
+                'out_of_sample_rounds' => $metrics['out_of_sample_rounds'] ?? null,
+                'direct' => $metrics['direct'] ?? null,
+                'g1_virtual_only' => $metrics['g1'] ?? null,
+                'theoretical_comparison' => $metrics['theoretical_comparison'] ?? null,
+                'random_baseline' => $metrics['random_baseline'] ?? null,
+            ];
         }
 
         Response::json(200, [
@@ -90,10 +147,92 @@ final class AdminDashboardController
             'database' => $database,
             'analysis' => $analysis,
             'simulations' => ['mode' => 'virtual_only', 'performance' => $performance],
+            'research' => [
+                'mode' => 'virtual_only',
+                'projection_enabled' => true,
+                'source_fresh' => $sourceStatus['fresh'],
+                'live_analysis_suspended' => !$sourceStatus['fresh'],
+                'next_round_projection' => $nextRoundProjection,
+                'strategy_lab' => $strategyEvaluations,
+            ],
             'telegram' => [
                 'configured' => trim(getenv('TELEGRAM_BOT_TOKEN') ?: '') !== ''
                     && trim(getenv('TELEGRAM_CHAT_ID') ?: '') !== '',
             ],
         ]);
+    }
+
+    /** Runs protected research and returns algorithmic projections from settled observations. */
+    public function evaluateResearch(?string $authorization): void
+    {
+        if (!$this->isAuthorized($authorization)) {
+            Response::json(401, ['status' => 'unauthorized']);
+            return;
+        }
+        if ($this->repository === null || $this->simulationRepository === null || $this->source === null) {
+            Response::json(503, ['status' => 'unavailable', 'reason' => 'research_dependencies_unavailable']);
+            return;
+        }
+
+        try {
+            $observed = $this->source->fetch();
+            $latest = $observed === [] ? null : $observed[array_key_last($observed)];
+            $age = $latest === null
+                ? null
+                : max(0, (new DateTimeImmutable('now', new DateTimeZone('UTC')))->getTimestamp() - $latest->settledAt->getTimestamp());
+            $staleAfter = filter_var(getenv('COLLECTOR_STALE_AFTER_SECONDS') ?: '180', FILTER_VALIDATE_INT);
+            if ($staleAfter === false || $staleAfter < 30 || $staleAfter > 86_400) {
+                $staleAfter = 180;
+            }
+            if ($latest === null || $age === null || $age > $staleAfter) {
+                Response::json(503, [
+                    'status' => 'suspended',
+                    'reason' => 'source_data_stale',
+                    'latest_age_seconds' => $age,
+                ]);
+                return;
+            }
+            $persistedLatest = $this->repository->latestSettledAt($this->tableId);
+            $persistedAge = $persistedLatest === null
+                ? null
+                : max(0, (new DateTimeImmutable('now', new DateTimeZone('UTC')))->getTimestamp() - $persistedLatest->getTimestamp());
+            if ($persistedAge === null || $persistedAge > $staleAfter) {
+                Response::json(503, [
+                    'status' => 'suspended',
+                    'reason' => 'persisted_round_history_stale',
+                    'latest_age_seconds' => $persistedAge,
+                ]);
+                return;
+            }
+
+            $evaluations = (new \RouletteEngine\Roulette\Statistics\ColumnResearchService(
+                $this->repository,
+                $this->simulationRepository
+            ))->evaluateStrategies($this->tableId, 30, 5000, 500, 20261206);
+            $strategies = [];
+            foreach ($evaluations as $evaluation) {
+                $strategies[$evaluation['strategy_id']] = $evaluation['latest_projection'];
+            }
+
+            Response::json(200, [
+                'status' => 'ok',
+                'mode' => 'virtual_only',
+                'latest_age_seconds' => $age,
+                'hypothesis_mode_evaluations' => $evaluations,
+                'next_round_projection' => [
+                    'mode' => 'research_projection',
+                    'strategies' => $strategies,
+                ],
+            ]);
+        } catch (\Throwable) {
+            Response::json(502, ['status' => 'error', 'reason' => 'research_evaluation_failed']);
+        }
+    }
+
+    private function isAuthorized(?string $authorization): bool
+    {
+        return strlen($this->adminToken) >= 32
+            && is_string($authorization)
+            && hash_equals('Bearer ' . $this->adminToken, $authorization);
     }
 }

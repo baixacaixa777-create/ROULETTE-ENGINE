@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use RouletteEngine\Collector\RoundCollector;
 use RouletteEngine\Collector\RoundMonitor;
+use RouletteEngine\Http\AdminDashboardController;
 use RouletteEngine\Infrastructure\Http\HttpException;
 use RouletteEngine\Infrastructure\Http\HttpResponse;
 use RouletteEngine\Infrastructure\Http\HttpTransport;
@@ -12,6 +13,8 @@ use RouletteEngine\Infrastructure\Http\RetryingHttpClient;
 use RouletteEngine\Persistence\RoundRepository;
 use RouletteEngine\Persistence\SupabaseRoundRepository;
 use RouletteEngine\Persistence\SupabaseSimulationRepository;
+use RouletteEngine\Persistence\SupabaseDeliveryLedger;
+use RouletteEngine\Roulette\Statistics\ColumnResearchService;
 use RouletteEngine\Roulette\Domain\InvalidRoundDataException;
 use RouletteEngine\Roulette\Domain\Round;
 use RouletteEngine\Roulette\Domain\RoundParser;
@@ -23,6 +26,7 @@ use RouletteEngine\Roulette\Statistics\ColumnMapper;
 use RouletteEngine\Roulette\Statistics\PatternAnalyzer;
 use RouletteEngine\Roulette\Statistics\PerformanceTracker;
 use RouletteEngine\Roulette\Statistics\RiskEngine;
+use RouletteEngine\Roulette\Statistics\ResearchEvaluationEngine;
 use RouletteEngine\Roulette\Statistics\SimulationEngine;
 use RouletteEngine\Roulette\Statistics\StrategyLab;
 use RouletteEngine\Roulette\Statistics\ValidationEngine;
@@ -240,6 +244,40 @@ $test('Telegram notification gate suppresses duplicates and cooldown bursts', st
     assertTrue($gate->shouldPublish('b', 90, 1090), 'New content should be allowed after cooldown.');
 });
 
+$test('deployment-ready template preserves the approved identity and footer', static function (): void {
+    $message = (new TelegramFormatter())->deploymentReady();
+    assertTrue(str_contains($message, '👁️ <b>O CORVO ESTÁ DE OLHO!</b>'), 'Startup announcement should use the requested headline.');
+    assertTrue(str_contains($message, 'Mesa: Immersive Roulette'), 'Startup announcement should identify the table.');
+    assertTrue(str_contains($message, '18+ | Jogue com responsabilidade.'), 'Startup announcement should preserve the supplied footer.');
+    $projection = (new TelegramFormatter())->researchProjection([
+        'based_on_round_id' => 'fixture-round',
+        'interpretation' => 'Pesquisa algorítmica.',
+        'strategies' => [
+            'fixture_strategy' => [
+                'modes' => ['modo_risco' => [2], 'modo_duplo' => [2, 3]],
+                'probability_estimates' => [
+                    'modo_risco' => [
+                        'empirical_oos_hit_rate_ci95' => ['lower' => 0.2, 'upper' => 0.5],
+                        'uniform_theoretical_hit_rate' => 12 / 37,
+                        'random_baseline_mean_hit_rate' => 0.32,
+                    ],
+                    'modo_duplo' => [
+                        'empirical_oos_hit_rate_ci95' => ['lower' => 0.5, 'upper' => 0.8],
+                        'uniform_theoretical_hit_rate' => 24 / 37,
+                        'random_baseline_mean_hit_rate' => 0.65,
+                    ],
+                ],
+                'walk_forward_out_of_sample' => [
+                    'modo_risco' => ['trials' => 20, 'hit_rate' => 0.35, 'roi' => -0.02],
+                    'modo_duplo' => ['trials' => 20, 'hit_rate' => 0.68, 'roi' => -0.03],
+                ],
+            ],
+        ],
+    ]);
+    assertTrue(str_contains($projection, 'risco 2 (OOS 20 · hit 35,00% [20,00%–50,00%] · ref 32,43% · MC 32,00% · ROI -2,00%)'), 'Projection message should include the single-mode walk-forward metrics, interval and baselines.');
+    assertTrue(str_contains($projection, 'duplo 2-3 (OOS 20 · hit 68,00% [50,00%–80,00%] · ref 64,86% · MC 65,00% · ROI -3,00%)'), 'Projection message should include the double-mode walk-forward metrics, interval and baselines.');
+});
+
 $test('pattern analysis reports descriptive counts, transitions and streaks', static function () use ($parser): void {
     $rounds = $parser->parseRecords([
         fixtureEvent('pattern-1', 1, 'red', 'odd', '2026-01-01T00:00:00Z', '2026-01-01T00:00:01Z'),
@@ -299,6 +337,13 @@ $test('backtesting uses only prior history and simulation records every virtual 
     assertSameValue('virtual_only', $simulation['mode'], 'Simulation must be explicitly virtual.');
     assertTrue(in_array(-1, array_column($simulation['records'], 'net_units'), true), 'Simulation must retain losing trials.');
     assertSameValue(1, (new PerformanceTracker())->summarize([$simulation])['run_count'], 'Virtual simulation history should be auditable.');
+    assertSameValue(0, (new PerformanceTracker())->summarize([[
+        'simulation_id' => hash('sha256', 'delivery-event'),
+        'table_id' => 'test-table',
+        'created_at' => '2026-01-01T00:00:00Z',
+        'mode' => 'virtual_only',
+        'metrics' => ['evaluation_type' => 'delivery_claim'],
+    ]])['run_count'], 'Persistent dedupe ledger rows must not pollute performance reports.');
     assertSameValue(35, (new ColumnEngine())->analyze($rounds, 35)['sample_size'], 'Column engine should analyze configured window.');
 });
 
@@ -323,8 +368,8 @@ $test('StrategyLab evaluates each hypothesis/mode independently with direct, G1,
     $rounds = $parser->parseRecords($events);
     $lab = new StrategyLab();
     $results = $lab->evaluate($rounds, 30, 25, 7);
-    assertSameValue(16, count($results), 'Eight hypotheses should each receive separate risk and double evaluations.');
-    assertSameValue(8, count(array_unique(array_column($results, 'strategy_id'))), 'Hypothesis metrics must not be pooled.');
+    assertSameValue(20, count($results), 'Ten hypotheses should each receive separate risk and double evaluations.');
+    assertSameValue(10, count(array_unique(array_column($results, 'strategy_id'))), 'Hypothesis metrics must not be pooled.');
     foreach ($results as $result) {
         assertSameValue('virtual_only', $result['mode'], 'Every evaluation must be clearly virtual.');
         assertSameValue(15, $result['out_of_sample_rounds'], 'Only the chronological tail after training belongs to OOS.');
@@ -333,6 +378,21 @@ $test('StrategyLab evaluates each hypothesis/mode independently with direct, G1,
         assertTrue(array_key_exists('full_losses', $result['g1']), 'G1 metrics must separately track complete losses.');
         assertTrue(array_key_exists('roi_ci95_approx', $result['g1']), 'G1 returns should include an uncertainty interval.');
         assertTrue(str_contains($result['theoretical_comparison']['note'], 'não é previsão'), 'Theoretical comparison must not imply prediction.');
+    }
+    $research = (new ResearchEvaluationEngine())->evaluate($rounds, 30, 5, 7);
+    assertSameValue('virtual_only', $research['mode'], 'Combined engine must identify private virtual research.');
+    assertSameValue(45, $research['historical_analysis']['sample_size'], 'Combined engine must include descriptive ColumnEngine analysis.');
+    assertSameValue('research_projection', $research['next_round_projection']['mode'], 'Research engine must label its projection.');
+    assertSameValue(10, count($research['next_round_projection']['strategies']), 'Each registered hypothesis must receive an independently computed projection.');
+    foreach ($research['next_round_projection']['strategies'] as $projection) {
+        assertSameValue(2, count($projection['probability_estimates']), 'Research projections must expose separately typed mode estimates.');
+        if ($projection['ranked_columns'] !== null) {
+            assertSameValue(1, count($projection['modes']['modo_risco']), 'Single-column projection must select one column.');
+            assertSameValue(2, count($projection['modes']['modo_duplo']), 'Double-column projection must select two columns.');
+        } else {
+            assertSameValue(null, $projection['modes']['modo_risco'], 'Untriggered rules must not emit a single-column projection.');
+            assertSameValue(null, $projection['modes']['modo_duplo'], 'Untriggered rules must not emit a double-column projection.');
+        }
     }
 });
 
@@ -671,6 +731,92 @@ $test('Supabase simulation repository stores complete virtual runs and reads sum
     assertTrue(!isset($transport->calls[0]['headers']['Authorization']), 'Opaque secret keys must not be sent as Bearer tokens.');
 });
 
+$test('Supabase delivery ledger claims once and keeps the event key durable', static function (): void {
+    $transport = new QueueTransport([
+        new HttpResponse(201, json_encode([
+            ['simulation_id' => hash('sha256', 'deployment-ready:abcdef0')],
+        ], JSON_THROW_ON_ERROR)),
+        new HttpResponse(201, '[]'),
+    ]);
+    $ledger = new SupabaseDeliveryLedger(
+        new RetryingHttpClient($transport, 1, 0),
+        'https://project.supabase.co',
+        'sb_secret_test_key',
+        'configured-table'
+    );
+    assertSameValue(true, $ledger->claim('deployment-ready:abcdef0', 'deployment_ready', ['deployment_id' => 'abcdef0']), 'First insert should acquire the announcement claim.');
+    assertSameValue(false, $ledger->claim('deployment-ready:abcdef0', 'deployment_ready', ['deployment_id' => 'abcdef0']), 'Conflict-ignore response should suppress restart duplicates.');
+    assertTrue(str_contains($transport->calls[0]['url'], '/rest/v1/simulation_runs?'), 'Durable claim must use the existing Supabase audit table.');
+    assertTrue(str_contains($transport->calls[0]['headers']['Prefer'], 'resolution=ignore-duplicates'), 'Claim insertion must be idempotent.');
+    assertTrue(!isset($transport->calls[0]['headers']['Authorization']), 'Opaque Supabase secrets must not be sent as Bearer tokens.');
+});
+
+$test('ColumnResearchService loads Supabase history and persists separate strategy/mode runs', static function (): void {
+    $rows = [];
+    for ($index = 0; $index < 36; $index++) {
+        $number = $index % 4 === 0 ? 0 : (($index % 3) + 1);
+        $column = $number === 0 ? null : ((($number - 1) % 3) + 1);
+        $isRed = in_array($number, [1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36], true);
+        $rows[] = [
+            'round_id' => 'service-' . $index,
+            'table_id' => 'configured-table',
+            'number' => $number,
+            'color' => $number === 0 ? 'green' : ($isRed ? 'red' : 'black'),
+            'parity' => $number === 0 ? 'zero' : (($number % 2) === 0 ? 'even' : 'odd'),
+            'started_at' => sprintf('2026-01-01T00:%02d:00Z', $index),
+            'settled_at' => sprintf('2026-01-01T00:%02d:01Z', $index),
+        ];
+    }
+    $roundTransport = new QueueTransport([new HttpResponse(200, json_encode($rows, JSON_THROW_ON_ERROR))]);
+    $simulationResponses = array_fill(0, 20, new HttpResponse(201, ''));
+    $simulationTransport = new QueueTransport($simulationResponses);
+    $service = new ColumnResearchService(
+        new SupabaseRoundRepository(new RetryingHttpClient($roundTransport, 1, 0), 'https://project.supabase.co', 'sb_secret_test_key'),
+        new SupabaseSimulationRepository(new RetryingHttpClient($simulationTransport, 1, 0), 'https://project.supabase.co', 'sb_secret_test_key')
+    );
+    $evaluations = $service->evaluateStrategies('configured-table', 30, 100, 5, 12);
+    assertSameValue(20, count($evaluations), 'Each hypothesis/mode pair must be returned independently.');
+    assertSameValue(20, count($simulationTransport->calls), 'Every separate evaluation must be persisted.');
+    $first = json_decode((string) $simulationTransport->calls[0]['body'], true, 512, JSON_THROW_ON_ERROR)[0];
+    assertSameValue('virtual_only', $first['mode'], 'Persisted run must be virtual-only.');
+    assertSameValue('strategy_lab_walk_forward', $first['metrics']['evaluation_type'], 'Persisted metrics must identify walk-forward research.');
+    assertTrue(isset($first['metrics']['historical_analysis']), 'Persisted run must include the descriptive column analysis.');
+    assertTrue(isset($first['metrics']['latest_observed_round_id']), 'Persisted run must identify its latest observed input.');
+});
+
+$test('admin dashboard suspends live analysis when the source snapshot is stale', static function (): void {
+    $roundTransport = new QueueTransport([new HttpResponse(200, '[]')]);
+    $simulationTransport = new QueueTransport([new HttpResponse(200, '[]')]);
+    $roundRepository = new SupabaseRoundRepository(
+        new RetryingHttpClient($roundTransport, 1, 0),
+        'https://project.supabase.co',
+        'sb_secret_test_key'
+    );
+    $simulationRepository = new SupabaseSimulationRepository(
+        new RetryingHttpClient($simulationTransport, 1, 0),
+        'https://project.supabase.co',
+        'sb_secret_test_key'
+    );
+    $controller = new AdminDashboardController(
+        str_repeat('a', 40),
+        $roundRepository,
+        $simulationRepository,
+        new ArrayRoundsSource([
+            fixtureRound('stale-admin', 1, 'red', 'odd', '2026-01-01T00:00:00Z', '2026-01-01T00:00:01Z'),
+        ]),
+        'configured-table'
+    );
+    ob_start();
+    @$controller->show('Bearer ' . str_repeat('a', 40));
+    $payload = json_decode((string) ob_get_clean(), true, 512, JSON_THROW_ON_ERROR);
+    assertSameValue(false, $payload['source']['fresh'], 'Stale source response must be marked stale.');
+    assertSameValue(true, $payload['analysis']['suspended'], 'Private dashboard analysis must fail closed on stale input.');
+    assertSameValue(null, $payload['analysis']['window'], 'No current analysis should be computed from stale source data.');
+    assertSameValue(1, count($roundTransport->calls), 'Stale dashboard request must not load the analysis history.');
+    assertSameValue(true, $payload['research']['projection_enabled'], 'Dashboard must indicate research projection support.');
+    assertSameValue(null, $payload['research']['next_round_projection'], 'Dashboard must suspend projection generation on stale source data.');
+});
+
 $test('migration declares uniqueness, integrity constraints, and indexes', static function (): void {
     $migration = file_get_contents(dirname(__DIR__) . '/supabase/migrations/202612060001_create_roulette_rounds.sql');
     assertTrue(is_string($migration), 'Migration must be readable.');
@@ -688,6 +834,8 @@ $test('migration declares uniqueness, integrity constraints, and indexes', stati
     assertTrue(is_string($simulationMigration), 'Simulation migration must be readable.');
     assertTrue(str_contains($simulationMigration, "CHECK (mode = 'virtual_only')"), 'Only virtual simulations may be persisted.');
     assertTrue(str_contains($simulationMigration, 'jsonb_typeof(records) = \'array\''), 'Audit records must be stored as a JSON array.');
+
+    assertTrue(str_contains($simulationMigration, 'simulation_id text PRIMARY KEY'), 'The existing simulation table provides the durable idempotency key.');
 });
 
 $test('collector is disabled when no enable flag is configured', static function (): void {
@@ -761,6 +909,17 @@ try {
     $notFound = file_get_contents($baseUrl . '/unknown', false, $context);
     assertTrue(is_string($notFound), 'Unknown route should return an error payload.');
     assertTrue(str_contains($http_response_header[0] ?? '', '404'), 'Unknown route should return HTTP 404.');
+    $postContext = stream_context_create([
+        'http' => [
+            'method' => 'POST',
+            'ignore_errors' => true,
+            'header' => "Content-Type: application/json\r\n",
+            'content' => '{}',
+        ],
+    ]);
+    $researchResponse = file_get_contents($baseUrl . '/admin/research', false, $postContext);
+    assertTrue(is_string($researchResponse), 'Research route should return an unauthorized response without credentials.');
+    assertTrue(str_contains($http_response_header[0] ?? '', '401'), 'Research route must require Bearer authorization.');
     $passed++;
     echo "PASS existing health/status routes and unknown-route 404\n";
 } finally {

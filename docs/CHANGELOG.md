@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased — CORVO IA V3
+
+- Acrescentado `ResearchEvaluationEngine`: análise histórica, walk-forward por estratégia/modo e projeção de ranking baseada na última rodada liquidada.
+- Catálogo com dez hipóteses independentes, avaliadas em MODO RISCO e MODO DUPLO, com G1 virtual, baseline e comparação teórica.
+- Dashboard protegido expõe projeções quando a fonte está fresca e oferece `POST /admin/research` para avaliação detalhada.
+- Worker bloqueia análise/publicação quando a fonte está stale ou regressiva; Telegram recebe template HTML por hipótese/modo.
+- Adicionado `SupabaseDeliveryLedger` com chave determinística em `simulation_runs`; nenhuma migration adicional é necessária.
+- Validação final: 37 testes PHP 8.3, PHP lint, PostgreSQL 16 isolado para migrations 001–003/idempotência, Docker build e smoke HTTP. Nenhuma migration adicional nem mutação Supabase production.
+- Deploy V3 autorizado após validação concluída; preservar todas as variáveis/secrets Render.
+
 ## 2026-12-06 — Etapa 02 (implementação e validação)
 
 - Consultado diretamente o endpoint configurado duas vezes: HTTP 200, array JSON com 20 eventos recentes e atualização entre snapshots.

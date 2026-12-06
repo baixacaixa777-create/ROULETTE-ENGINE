@@ -70,6 +70,24 @@ final class StrategyLab
         return $evaluations;
     }
 
+    /** @param list<Round> $chronologicalRounds @return array<string,array{hypothesis:string,ranked_columns:?array}> */
+    public function nextSelections(array $chronologicalRounds): array
+    {
+        foreach ($chronologicalRounds as $round) {
+            if (!$round instanceof Round) {
+                throw new \InvalidArgumentException('Strategy lab requires chronological Round observations.');
+            }
+        }
+        $selections = [];
+        foreach ($this->hypotheses() as $strategyId => $hypothesis) {
+            $selections[$strategyId] = [
+                'hypothesis' => $hypothesis['description'],
+                'ranked_columns' => $hypothesis['select']($chronologicalRounds),
+            ];
+        }
+        return $selections;
+    }
+
     /** @return array<string,array{description:string,select:Closure}> */
     private function hypotheses(): array
     {
@@ -119,6 +137,51 @@ final class StrategyLab
                 'select' => static function (array $history): ?array {
                     $last = self::lastColumns($history, 3);
                     return count($last) < 3 || count(array_unique($last)) !== 1 ? null : self::rank($last[0]);
+                },
+            ],
+            'frequencia_janela' => [
+                'description' => 'Ordena as colunas pela frequência observada nas 12 rodadas anteriores; empate favorece a mais recente.',
+                'select' => static function (array $history): ?array {
+                    $window = array_slice($history, -12);
+                    if ($window === []) {
+                        return null;
+                    }
+                    $counts = [1 => 0, 2 => 0, 3 => 0];
+                    $lastSeen = [1 => -1, 2 => -1, 3 => -1];
+                    foreach ($window as $offset => $round) {
+                        if ($round->columnNo !== null) {
+                            $counts[$round->columnNo]++;
+                            $lastSeen[$round->columnNo] = $offset;
+                        }
+                    }
+                    $columns = [1, 2, 3];
+                    usort($columns, static fn (int $a, int $b): int =>
+                        ($counts[$b] <=> $counts[$a])
+                        ?: ($lastSeen[$b] <=> $lastSeen[$a])
+                        ?: ($a <=> $b)
+                    );
+                    return $columns;
+                },
+            ],
+            'transicao_coluna' => [
+                'description' => 'Estima a coluna seguinte pela transição mais frequente após a última coluna não-zero observada.',
+                'select' => static function (array $history): ?array {
+                    $last = self::lastColumns($history, 1);
+                    if ($last === []) {
+                        return null;
+                    }
+                    $counts = [1 => 0, 2 => 0, 3 => 0];
+                    for ($index = 0; $index + 1 < count($history); $index++) {
+                        if ($history[$index]->columnNo === $last[0] && $history[$index + 1]->columnNo !== null) {
+                            $counts[$history[$index + 1]->columnNo]++;
+                        }
+                    }
+                    if (array_sum($counts) === 0) {
+                        return null;
+                    }
+                    $columns = [1, 2, 3];
+                    usort($columns, static fn (int $a, int $b): int => ($counts[$b] <=> $counts[$a]) ?: ($a <=> $b));
+                    return $columns;
                 },
             ],
             'distribuicao_apos_zero' => [
@@ -257,7 +320,7 @@ final class StrategyLab
                 'note' => 'Referência matemática para aposta uniforme; não é previsão. ROI considera todo o valor apostado, inclusive G1.',
             ],
             'records' => $records,
-            'warning' => 'Historical walk-forward evaluation of observed results only; no prediction or betting recommendation.',
+            'warning' => 'Walk-forward evaluation is historical; the independent next-round projection is algorithmic research, not a guaranteed result.',
         ];
     }
 

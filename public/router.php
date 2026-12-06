@@ -18,8 +18,8 @@ use RouletteEngine\Support\Logger;
 $method = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
 $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
 
-if ($method !== 'GET') {
-    header('Allow: GET');
+if ($method !== 'GET' && !($method === 'POST' && parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) === '/admin/research')) {
+    header('Allow: GET, POST');
     Response::json(405, ['status' => 'error', 'message' => 'Method not allowed']);
     return;
 }
@@ -36,7 +36,7 @@ if ($path === '/status') {
     return;
 }
 
-if ($path === '/admin') {
+if ($path === '/admin' || $path === '/admin/research') {
     $repository = null;
     $simulationRepository = null;
     $source = null;
@@ -73,14 +73,23 @@ if ($path === '/admin') {
             $simulationRepository = null;
         }
     }
-    (new AdminDashboardController(
+    $admin = new AdminDashboardController(
         getenv('ADMIN_DASHBOARD_TOKEN') ?: '',
         $repository,
         $simulationRepository,
         $source,
         $tableId
-    ))
-        ->show($_SERVER['HTTP_AUTHORIZATION'] ?? null);
+    );
+    if ($path === '/admin/research') {
+        if ($method !== 'POST') {
+            header('Allow: POST');
+            Response::json(405, ['status' => 'error', 'message' => 'Method not allowed']);
+            return;
+        }
+        $admin->evaluateResearch($_SERVER['HTTP_AUTHORIZATION'] ?? null);
+    } else {
+        $admin->show($_SERVER['HTTP_AUTHORIZATION'] ?? null);
+    }
     return;
 }
 
