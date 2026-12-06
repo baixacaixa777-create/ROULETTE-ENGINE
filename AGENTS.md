@@ -26,7 +26,7 @@ ROULETTE-ENGINE será uma plataforma de monitoramento estatístico da Immersive 
 - Logs do servidor e do worker foram observados. O worker respondeu a SIGTERM, registrou encerramento e saiu com código 0.
 - O Blueprint foi revisado contra a referência oficial do Render; `runtime: docker`, `plan: free`, caminhos Docker e `healthCheckPath: /health` são compatíveis.
 - O `.gitignore` foi verificado com `git check-ignore`; `.env`, variantes, diretório de segredos, `credentials.json`, chaves e certificados são ignorados, enquanto `.env.example` continua publicável.
-- O repositório Git local foi inicializado na branch `main`. Nenhum remote ou commit foi criado durante a validação; publicação depende de configurar o remote do GitHub e a identidade Git.
+- O repositório foi publicado em `https://github.com/baixacaixa777-create/ROULETTE-ENGINE.git`, branch `main`, commit `86d2b44`. Deploy Render permanece pendente da autenticação e ação do responsável.
 
 ## Correções confirmadas durante a validação
 

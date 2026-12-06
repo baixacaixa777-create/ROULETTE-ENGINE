@@ -9,7 +9,8 @@
 - Habilitada extensão `pcntl` na imagem para o worker capturar sinais e encerrar corretamente.
 - Reforçado `.gitignore` para diretório de segredos, credenciais JSON, chaves e certificados.
 - Revisado `render.yaml` pela referência de Blueprint do Render: runtime Docker, plano Free e health check `/health`.
-- Inicializado repositório Git local na branch `main`; remote, identidade e commit inicial ainda pendentes.
+- Repositório GitHub publicado em `https://github.com/baixacaixa777-create/ROULETTE-ENGINE.git`, branch `main`, commit inicial `86d2b44`.
+- Deploy no Render segue pendente de autenticação e criação do serviço pelo responsável.
 
 ## Unreleased — infraestrutura inicial
 

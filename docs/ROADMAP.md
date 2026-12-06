@@ -10,7 +10,8 @@ Este roadmap registra possibilidades, não autorização para iniciar etapas fut
 - [x] Testes automatizados e configuração Render Free
 - [x] Documentação operacional
 - [x] Validação real em Docker via Ubuntu WSL (build, rotas, testes PHP e SIGTERM gracioso; 2026-12-06)
-- [x] Repositório Git local inicializado na branch `main`; remote e commit inicial aguardam configuração pelo responsável
+- [x] Repositório GitHub configurado e branch `main` publicada (commit `86d2b44`, 2026-12-06)
+- [ ] Deploy real no Render após autenticação do responsável
 
 ## Resultados da validação 01.1 — 2026-12-06
 
