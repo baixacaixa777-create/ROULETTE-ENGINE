@@ -2,18 +2,17 @@
 
 ## Supabase/PostgreSQL
 
-1. Crie/abra o projeto Supabase `axlvtntjjsciqgtfitcv` no Dashboard (ou confirme que esse project-ref é o correto).
-2. No SQL Editor, execute `supabase/migrations/202612060001_create_roulette_rounds.sql`.
-3. Confirme a tabela `public.roulette_rounds`, a chave primária em `round_id`, os checks, os índices e RLS.
+1. Projeto Supabase production `axlvtntjjsciqgtfitcv` está vinculado à CLI via `npx`; `supabase/migrations/202612060001_create_roulette_rounds.sql` já foi aplicado com `db push --remote`.
+2. `migration list --remote` confirmou a migration `202612060001` no ambiente remoto. A aplicação em PostgreSQL de teste validou checks e idempotência; não foi feito upsert de rodada real no Supabase.
 4. Em **Project Settings → API**, obtenha a URL do projeto e a chave `service_role`/secret. A chave tem privilégios elevados: não a coloque em `.env.example`, SQL público, logs, Git ou conversa.
 5. Configure em ambiente privado:
    - `SUPABASE_URL=https://<project-ref>.supabase.co`
    - `SUPABASE_SERVICE_ROLE_KEY=<secret>`
 6. Mantenha `COLLECTOR_ENABLED=false` até a migration, chave e acesso PostgREST estarem verificados. Depois habilite explicitamente.
 
-O coletor usa a interface REST do Supabase/PostgREST; não precisa de conexão direta PDO nem persistência local. A migration é PostgreSQL/Supabase. A CLI Supabase não está instalada no WSL deste workspace, então `supabase login`, `supabase init` e `supabase link --project-ref axlvtntjjsciqgtfitcv` ainda não foram executados. A migration pode ser aplicada pelo SQL Editor; não declare a CLI linked antes de executar esses comandos com uma sessão autenticada.
+O coletor usa a interface REST do Supabase/PostgREST; não precisa de conexão direta PDO nem persistência local. A CLI foi executada via `npx --yes supabase@latest`; o `.temp` gerado pela CLI é ignorado pelo Git.
 
-Quando a CLI estiver instalada no WSL, o responsável deve autenticar-se no próprio terminal (o login do Opera não autentica a CLI; não compartilhar o token):
+Para autenticar em uma máquina nova, execute no terminal local (não compartilhe link, código de verificação nem token):
 
 ```sh
 supabase login
@@ -22,7 +21,7 @@ supabase link --project-ref axlvtntjjsciqgtfitcv
 supabase db push
 ```
 
-Revise a migration mostrada pela CLI antes de confirmar qualquer alteração remota. Como alternativa, aplique exatamente o arquivo versionado pelo SQL Editor do Supabase.
+Na máquina atual, a migration já está aplicada em production. Antes de futuras alterações remotas, revise o plano de `npx --yes supabase@latest db push --remote --dry-run`.
 
 ## Variáveis do coletor
 
@@ -32,9 +31,9 @@ Revise a migration mostrada pela CLI antes de confirmar qualquer alteração rem
 
 1. Publique a branch `main` e conecte o repositório via **New + → Blueprint**.
 2. Revise `render.yaml`; o serviço mantém Docker Free, `healthCheckPath: /health` e `COLLECTOR_ENABLED=false`.
-3. Defina `SUPABASE_URL` e `SUPABASE_SERVICE_ROLE_KEY` no ambiente privado do serviço. Não os inclua em commits nem imagens.
-4. Aplique a migration no Supabase.
-5. Valide o estado inicial e logs sem habilitar coleta. Quando banco e permissões estiverem prontos, altere `COLLECTOR_ENABLED=true` e faça deploy/restart.
+3. `SUPABASE_URL` está no Blueprint. Configure `SUPABASE_SERVICE_ROLE_KEY` no ambiente privado do serviço. A chave publishable `sb_publishable` não substitui a credencial de servidor exigida pelo coletor; nunca a coloque em commit/chat.
+4. O commit `640134b` foi enviado à branch `main`; confirme no Dashboard Render se a nova revisão terminou o deploy. Render CLI não está disponível para validar a revisão de forma automatizada.
+5. Mantenha `COLLECTOR_ENABLED=false` até inserir a chave secreta e validar acesso PostgREST. Só então habilite explicitamente, faça deploy/restart e confirme logs de coleta sem dados sensíveis.
 6. Verifique `/health`, `/status` e os logs estruturados. A API de health não verifica Supabase e continua retornando sem dependências externas.
 
 Render Free pode suspender a aplicação e não garante frequência contínua. O worker não tenta impedir suspensão. Se a interrupção exceder a janela recente que a fonte fornece, a lacuna será sinalizada quando detectável, mas o endpoint observado não oferece paginação histórica confirmada.

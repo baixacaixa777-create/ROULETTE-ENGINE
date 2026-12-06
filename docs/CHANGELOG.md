@@ -1,6 +1,6 @@
 # Changelog
 
-## 2026-12-06 — Etapa 02 (implementação local; Supabase real pendente)
+## 2026-12-06 — Etapa 02 (implementação e validação)
 
 - Consultado diretamente o endpoint configurado duas vezes: HTTP 200, array JSON com 20 eventos recentes e atualização entre snapshots.
 - Implementado cliente HTTP com timeout, retries limitados, backoff exponencial e respeito a `Retry-After`.
@@ -12,6 +12,15 @@
 - A resposta da fonte contém `winners`; nenhum dado individual é armazenado/logado. Não foi confirmada paginação histórica nem limite/SLA público.
 - Resultado desta validação local: 17 testes automatizados passaram; build Docker e smoke test com coletor desativado passaram. A migration foi aplicada em PostgreSQL 16 de teste isolado; unicidade, check de número e persistência de fixture sintética após restart foram verificados.
 - `/health` e `/status` do serviço Render informado responderam HTTP 200 durante a checagem; Blueprint validado por parse YAML e revisão documental, não pelo Render CLI.
+
+## 2026-12-06 — Supabase production e publicação
+
+- CLI Supabase autenticada via `npx`; projeto `axlvtntjjsciqgtfitcv` inicializado/vinculado.
+- Migration `202612060001_create_roulette_rounds.sql` aplicada ao Supabase production; `migration list --remote` confirmou a versão.
+- Etapa 02 commitada e enviada à branch `main` no commit `640134b`; URL pública Supabase adicionada ao Blueprint.
+- `/health` e `/status` no Render responderam HTTP 200 após o push; isso não confirma revisão implantada nem persistência.
+- Coleta continua desativada: falta configurar `SUPABASE_SERVICE_ROLE_KEY` privada no Render. A chave publishable fornecida não é uma credencial de servidor e não foi armazenada.
+- Teste real de PostgREST e observação de coleta continuam pendentes.
 
 ## 2026-12-06 — validação 01.1
 

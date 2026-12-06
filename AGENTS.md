@@ -31,8 +31,8 @@ ROULETTE-ENGINE é uma plataforma de monitoramento estatístico da Immersive Rou
 - O Blueprint foi revisado contra a referência oficial do Render; `runtime: docker`, `plan: free`, caminhos Docker e `healthCheckPath: /health` são compatíveis.
 - O `.gitignore` foi verificado com `git check-ignore`; `.env`, variantes, diretório de segredos, `credentials.json`, chaves e certificados são ignorados, enquanto `.env.example` continua publicável.
 - O repositório foi publicado em `https://github.com/baixacaixa777-create/ROULETTE-ENGINE.git`, branch `main`; etapa 01 foi registrada nos commits `86d2b44` e `a503182`.
-- O responsável informou que `https://roulette-engine.onrender.com` está operacional; a Etapa 02 ainda requer build/deploy após configuração Supabase.
-- Os endpoints existentes do Render foram consultados nesta etapa e responderam HTTP 200; isso não valida a implantação do código local não publicado da Etapa 02.
+- O responsável informou que `https://roulette-engine.onrender.com` está operacional. Etapa 02 foi commitada e enviada à branch `main` no commit `640134b`; o Render CLI não está disponível para confirmar a revisão implantada.
+- Após o push, `/health` e `/status` no Render responderam HTTP 200; isso confirma disponibilidade, mas não identifica a revisão nem comprova persistência no Supabase.
 
 ## Etapa 02 — observação da fonte e validação local
 
@@ -40,11 +40,13 @@ ROULETTE-ENGINE é uma plataforma de monitoramento estatístico da Immersive Rou
 - Foi observada uma separação de aproximadamente 115 segundos entre eventos consecutivos. Não há confirmação de paginação/histórico ilimitado, SLA ou limite público de chamadas; não prometer recuperação após janela indisponível.
 - Não foi observado número zero nos snapshots; regra `green`/`zero` testada apenas com fixture sintética, pendente confirmação de label na fonte real.
 - A resposta contém `winners`; o contrato do coletor seleciona exclusivamente campos da rodada definidos na migration.
-- Supabase CLI não está instalado no Ubuntu WSL e não há credenciais/configuração Supabase neste workspace. Login, link, migration remota e teste real PostgREST estão pendentes.
+- Supabase CLI foi executada via `npx` no Ubuntu WSL; o projeto `axlvtntjjsciqgtfitcv` foi vinculado e a migration `202612060001` foi aplicada ao ambiente Supabase production. `migration list --remote` confirmou a versão aplicada.
+- Ainda não há `SUPABASE_SERVICE_ROLE_KEY` configurada no Render. A chave `sb_publishable` fornecida pelo responsável é pública e não substitui a credencial de servidor exigida pelo coletor; não foi adicionada ao repositório.
+- Teste PostgREST real e coleta real estão pendentes da configuração segura da credencial no Render. `COLLECTOR_ENABLED=false` permanece aplicado.
 - Fixtures sintéticas são usadas somente nos testes automatizados e são identificadas como fixtures; nunca apresentá-las como rodadas reais.
 - `php tests/run.php` executado na imagem PHP 8.3 reportou 17 testes aprovados; build Docker e smoke com coletor desativado passaram.
 - A migration foi aplicada em um container PostgreSQL 16 isolado de teste; checks, idempotência da chave e persistência de fixture sintética após restart foram verificados. Isso não equivale a teste Supabase real.
-- `render.yaml` passou parse YAML/checagem estática dos campos principais; Render CLI não está disponível para validação oficial automatizada.
+- `render.yaml` passou parse YAML/checagem estática; URL pública do projeto Supabase está configurada e a chave de servidor continua `sync: false`. Render CLI não está disponível para validar Blueprint ou revisão do deploy.
 
 ## Correções confirmadas durante a validação
 
