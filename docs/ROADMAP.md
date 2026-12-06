@@ -26,9 +26,10 @@ Este roadmap registra trabalho autorizado e pendências; não autoriza iniciar e
 - [x] Confirmar no Render Dashboard que a revisão `9497315` foi implantada
 - [x] Configurar `SUPABASE_SERVICE_ROLE_KEY` privada no Render com `sb_secret` (valor não compartilhado)
 - [x] Publicar correção do label real `type: "None"` para resultado zero (commit `48c2125`)
-- [ ] Confirmar que o Render terminou o deploy `48c2125`, mantendo coleta desligada
-- [ ] Validar consulta/upsert PostgREST real e recuperação após reinício da aplicação com Supabase
-- [ ] Só depois de validar credencial/permissões, habilitar `COLLECTOR_ENABLED=true` e observar coleta real
+- [x] Confirmar que o Render terminou o deploy da correção (`48c2125`, incluída em `6fc560f`)
+- [x] Validar uma consulta/upsert PostgREST real com o coletor
+- [x] Habilitar `COLLECTOR_ENABLED=true` e observar um ciclo real, por autorização do responsável
+- [ ] Verificar recuperação após reinício da aplicação com Supabase
 
 ## Observações da fonte — 2026-12-06
 
@@ -38,12 +39,13 @@ Este roadmap registra trabalho autorizado e pendências; não autoriza iniciar e
 - O payload contém um ramo `winners`; a aplicação o descarta integralmente.
 - A janela de 20 eventos foi observada, não é um limite contratual confirmado. Foi observada uma lacuna temporal de aproximadamente 115 segundos; não há confirmação de paginação, histórico ilimitado, SLA ou rate limit público.
 - Snapshot posterior mostrou número zero com cor `Green` e tipo `None`; a regra foi confirmada e normalizada para `green`/`zero` somente quando número = 0.
-- Sem uma chamada válida ao PostgREST, testes do repositório usam transporte e persistência de teste; não equivalem a uma integração real.
+- Os testes automatizados do repositório usam transporte e persistência de teste, além de uma validação separada de um ciclo real no Render/PostgREST.
 - O conjunto automatizado executado no container PHP 8.3 reportou 21 testes aprovados. O PostgreSQL 16 foi isolado para a validação SQL; isso não substitui o teste de Supabase/PostgREST.
 - Com o coletor desligado, o parser atual aceitou 20 rodadas resolvidas da resposta atual do endpoint; payload bruto não foi salvo nem exibido. Isso não comprova persistência.
 - A CLI confirmou que a migration local e remota `202612060001` estão sincronizadas em production.
-- A primeira ativação do worker falhou na validação de outcome com `type: "None"`; não alcançou consulta ou gravação PostgREST. O coletor foi desligado após essa tentativa.
-- Após o push do commit `640134b`, `/health` e `/status` do Render responderam HTTP 200. Isso não confirma qual revisão está servindo nem que o worker está conectado ao banco; coleta permanece desligada.
+- A primeira ativação do worker falhou na validação de outcome com `type: "None"`; não alcançou consulta ou gravação PostgREST. A correção foi publicada e implantada, e o responsável reativou a coleta.
+- Log de produção confirmou um ciclo completo: `fetched_count=20`, `submitted_count=20`, `latest_age_seconds=48`, `possible_gap_count=0`, `source_behind_checkpoint=false`. Por `ignore-duplicates`, o contador enviado não equivale a novas linhas.
+- O Render implantou o commit `6fc560f`; coleta estava ativa após o deploy confirmado.
 
 ## Etapas futuras (exigem autorização)
 
