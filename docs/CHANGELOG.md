@@ -1,0 +1,20 @@
+# Changelog
+
+## 2026-12-06 — validação 01.1
+
+- Build e execução Docker validados com Docker Engine via Ubuntu WSL; nenhuma ferramenta foi reinstalada no WSL.
+- Testados `/health` (200), `/status` (200) e rota inexistente (404); testes PHP passaram dentro de container.
+- Verificados processos, logs HTTP/worker e encerramento SIGTERM; worker finalizou cooperativamente com código 0.
+- Corrigido logger para usar streams `php://stdout`/`php://stderr`, evitando erro fatal do SAPI HTTP sem constantes CLI.
+- Habilitada extensão `pcntl` na imagem para o worker capturar sinais e encerrar corretamente.
+- Reforçado `.gitignore` para diretório de segredos, credenciais JSON, chaves e certificados.
+- Revisado `render.yaml` pela referência de Blueprint do Render: runtime Docker, plano Free e health check `/health`.
+- Inicializado repositório Git local na branch `main`; remote, identidade e commit inicial ainda pendentes.
+
+## Unreleased — infraestrutura inicial
+
+- Estrutura PHP 8.3 com Composer e rotas básicas de saúde/diagnóstico.
+- Container Docker com Supervisor, servidor HTTP e worker de diagnóstico.
+- Logs JSON com timestamp e saída para stdout/stderr.
+- Blueprint Render Free e testes automatizados de HTTP.
+- Documentação de arquitetura, roadmap, deploy e regras de desenvolvimento.

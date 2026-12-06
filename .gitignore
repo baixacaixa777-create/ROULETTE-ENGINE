@@ -1,0 +1,17 @@
+/vendor/
+/.env
+/.env.*
+!/.env.example
+/coverage/
+/var/
+*.log
+*.pem
+*.key
+*.p12
+*.pfx
+/secrets/
+/credentials.json
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
