@@ -69,7 +69,10 @@ final class ResearchEvaluationEngine
         }
         return [
             'mode' => 'virtual_only',
-            'historical_analysis' => $this->columns->analyze($chronologicalRounds, count($chronologicalRounds)),
+            'historical_analysis' => $this->columns->analyze(
+                $chronologicalRounds,
+                (int) (filter_var(getenv('ANALYSIS_WINDOW') ?: '50', FILTER_VALIDATE_INT) ?: 50)
+            ),
             'strategy_lab' => $strategyLab,
             'next_round_projection' => [
                 'mode' => 'research_projection',

@@ -93,11 +93,11 @@ final class AdminDashboardController
         $nextRoundProjection = null;
         if ($this->repository !== null && $sourceStatus['fresh']) {
             try {
-                $windowSize = filter_var(getenv('ANALYSIS_WINDOW_SIZE') ?: '100', FILTER_VALIDATE_INT);
+                $windowSize = filter_var(getenv('ANALYSIS_WINDOW') ?: '50', FILTER_VALIDATE_INT);
                 if ($windowSize === false || $windowSize < 1 || $windowSize > 5000) {
-                    throw new \InvalidArgumentException('ANALYSIS_WINDOW_SIZE is invalid.');
+                    throw new \InvalidArgumentException('ANALYSIS_WINDOW is invalid.');
                 }
-                $history = $this->repository->latestRounds($this->tableId, $windowSize);
+                $history = $this->repository->latestRounds($this->tableId, 5000);
                 $analysis['window'] = (new ColumnEngine())->analyze($history, $windowSize);
                 if ($history !== []) {
                     $latest = $history[array_key_last($history)];
@@ -105,7 +105,9 @@ final class AdminDashboardController
                         'mode' => 'research_projection',
                         'based_on_round_id' => $latest->roundId,
                         'based_on_settled_at' => $latest->settledAt->format(DATE_ATOM),
-                        'strategies' => (new \RouletteEngine\Roulette\Statistics\StrategyLab())->nextSelections($history),
+                        'strategies' => (new \RouletteEngine\Roulette\Statistics\StrategyLab(
+                            analysisWindowSize: $windowSize
+                        ))->nextSelections($history),
                     ];
                 }
             } catch (\Throwable) {

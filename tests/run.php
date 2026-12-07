@@ -446,12 +446,14 @@ $test('operational cycle snapshots use the existing append-only Supabase table',
     assertSameValue([2], $payload[0]['metrics']['state']['pending']['risk_columns'], 'Snapshot persists pending selections.');
 });
 
-$test('frequency projection ranks exactly the last twenty rounds', static function (): void {
+$test('frequency projection ranks only the configured fifty-round analysis window', static function (): void {
     $rounds = [];
-    $columns = array_merge(array_fill(0, 5, 1), array_fill(0, 3, 1), array_fill(0, 7, 2), array_fill(0, 10, 3));
+    $columns = array_merge(array_fill(0, 40, 1), array_fill(0, 25, 2));
     foreach ($columns as $index => $column) {
         $number = $column;
-        $timestamp = sprintf('2026-01-01T00:00:%02dZ', $index + 1);
+        $timestamp = (new DateTimeImmutable('2026-01-01T00:00:00Z'))
+            ->modify('+' . ($index + 1) . ' seconds')
+            ->format(DATE_ATOM);
         $rounds[] = fixtureRound(
             'frequency-window-' . $index,
             $number,
@@ -461,8 +463,8 @@ $test('frequency projection ranks exactly the last twenty rounds', static functi
             $timestamp
         );
     }
-    $selections = (new StrategyLab())->nextSelections($rounds);
-    assertSameValue([3, 2, 1], $selections['frequencia_janela']['ranked_columns'], 'Twenty-round ranking must differ from the older twelve-round ranking.');
+    $selections = (new StrategyLab(analysisWindowSize: 50))->nextSelections($rounds);
+    assertSameValue([2, 1, 3], $selections['frequencia_janela']['ranked_columns'], 'Older column-1 rounds must fall outside the last-50 frequency window.');
 });
 
 $test('pattern analysis reports descriptive counts, transitions and streaks', static function () use ($parser): void {
@@ -475,6 +477,12 @@ $test('pattern analysis reports descriptive counts, transitions and streaks', st
     $stats = (new PatternAnalyzer())->analyze($rounds);
     assertSameValue([1 => 2, 2 => 0, 3 => 1], $stats['column_counts'], 'Counts should exclude zero from columns.');
     assertSameValue(1, $stats['zero_count'], 'Zero outcomes should be reported separately.');
+    assertSameValue(
+        ['C1' => ['count' => 2, 'frequency' => 0.5], 'C2' => ['count' => 0, 'frequency' => 0.0],
+            'C3' => ['count' => 1, 'frequency' => 0.25], 'zero' => ['count' => 1, 'frequency' => 0.25]],
+        $stats['column_distribution'],
+        'Dashboard distribution exposes C1, C2, C3, and zero over the analysis window.'
+    );
     assertSameValue(0, $stats['alternations'], 'A zero interrupts column alternation.');
     assertSameValue(1, $stats['transitions']['zero']['3'], 'Zero-to-column transitions should be represented.');
     assertSameValue(4, $stats['maximum_absence_in_sample'][2], 'Never-observed columns should have an absence equal to the window length.');

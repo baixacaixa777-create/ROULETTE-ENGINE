@@ -19,10 +19,17 @@ final class StrategyLab
     ];
 
     private readonly ValidationEngine $validation;
+    private readonly int $analysisWindowSize;
 
-    public function __construct(?ValidationEngine $validation = null)
+    public function __construct(?ValidationEngine $validation = null, ?int $analysisWindowSize = null)
     {
+        $configuredWindow = $analysisWindowSize
+            ?? filter_var(getenv('ANALYSIS_WINDOW') ?: '50', FILTER_VALIDATE_INT);
+        if ($configuredWindow === false || $configuredWindow < 1 || $configuredWindow > 5000) {
+            throw new \InvalidArgumentException('ANALYSIS_WINDOW must be between 1 and 5000.');
+        }
         $this->validation = $validation ?? new ValidationEngine();
+        $this->analysisWindowSize = $configuredWindow;
     }
 
     /**
@@ -48,7 +55,11 @@ final class StrategyLab
         foreach ($this->hypotheses() as $strategyId => $hypothesis) {
             $decisions = [];
             for ($index = $minimumTrainingRounds; $index < count($chronologicalRounds); $index++) {
-                $history = array_slice($chronologicalRounds, 0, $index);
+                $history = array_slice(
+                    $chronologicalRounds,
+                    max(0, $index - $this->analysisWindowSize),
+                    min($index, $this->analysisWindowSize)
+                );
                 $decisions[$index] = $hypothesis['select']($history);
             }
 
@@ -78,11 +89,12 @@ final class StrategyLab
                 throw new \InvalidArgumentException('Strategy lab requires chronological Round observations.');
             }
         }
+        $window = array_slice($chronologicalRounds, -$this->analysisWindowSize);
         $selections = [];
         foreach ($this->hypotheses() as $strategyId => $hypothesis) {
             $selections[$strategyId] = [
                 'hypothesis' => $hypothesis['description'],
-                'ranked_columns' => $hypothesis['select']($chronologicalRounds),
+                'ranked_columns' => $hypothesis['select']($window),
             ];
         }
         return $selections;
@@ -219,15 +231,14 @@ final class StrategyLab
                 },
             ],
             'frequencia_janela' => [
-                'description' => 'Ordena as colunas pela frequência observada nas 20 rodadas anteriores; empate favorece a mais recente.',
-                'select' => static function (array $history): ?array {
-                    $window = array_slice($history, -20);
-                    if ($window === []) {
-                        return null;
-                    }
-                    $counts = [1 => 0, 2 => 0, 3 => 0];
-                    $lastSeen = [1 => -1, 2 => -1, 3 => -1];
-                    foreach ($window as $offset => $round) {
+            'description' => 'Ordena as colunas pela frequência observada na janela recente; empate favorece a mais recente.',
+            'select' => static function (array $history): ?array {
+                if ($history === []) {
+                    return null;
+                }
+                $counts = [1 => 0, 2 => 0, 3 => 0];
+                $lastSeen = [1 => -1, 2 => -1, 3 => -1];
+                foreach ($history as $offset => $round) {
                         if ($round->columnNo !== null) {
                             $counts[$round->columnNo]++;
                             $lastSeen[$round->columnNo] = $offset;

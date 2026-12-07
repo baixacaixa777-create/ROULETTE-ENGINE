@@ -60,3 +60,10 @@ ROULETTE-ENGINE é uma plataforma de pesquisa estatística e monitoramento da Im
 - Uma verificação direta do endpoint pela imagem PHP aplicou o parser em 20 rodadas resolvidas (sem imprimir/salvar payload); depois o ciclo real do Render confirmou acesso PostgREST.
 - A migration foi aplicada em um container PostgreSQL 16 isolado de teste; checks, idempotência da chave e persistência de fixture sintética após restart foram verificados. Isso não equivale a teste Supabase real.
 - `render.yaml` passou parse YAML/
+
+## Janela móvel StrategyLab — 2026-12-06
+
+- `ANALYSIS_WINDOW=50` define a janela descritiva e operacional padrão. `StrategyLab::nextSelections()` e cada decisão walk-forward usam somente as últimas 50 observações disponíveis; o cálculo se atualiza ao entrar cada rodada nova.
+- O worker continua carregando até 5.000 rodadas persistidas do Supabase. `validatedNextSelection()` mantém até 1.500 observações para o gate OOS e não reduz o mínimo de 200 tentativas nem os limites de confiança ajustados.
+- O dashboard analisa as últimas 50 rodadas, reportando frequências, alternâncias, permanências, transições e distribuição C1/C2/C3/zero; carrega o histórico persistido sem apagar registros.
+- `ANALYSIS_WINDOW_SIZE` em configurações antigas não controla a janela; usar `ANALYSIS_WINDOW`. Não alterar Blueprint, variáveis/secrets já configurados nem templates Telegram como parte dessa mudança.

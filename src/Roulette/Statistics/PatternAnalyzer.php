@@ -76,6 +76,12 @@ final class PatternAnalyzer
             'sample_size' => $length,
             'column_counts' => $counts,
             'zero_count' => $zeroCount,
+            'column_distribution' => [
+                'C1' => ['count' => $counts[1], 'frequency' => $length === 0 ? 0.0 : (float) $counts[1] / $length],
+                'C2' => ['count' => $counts[2], 'frequency' => $length === 0 ? 0.0 : (float) $counts[2] / $length],
+                'C3' => ['count' => $counts[3], 'frequency' => $length === 0 ? 0.0 : (float) $counts[3] / $length],
+                'zero' => ['count' => $zeroCount, 'frequency' => $length === 0 ? 0.0 : (float) $zeroCount / $length],
+            ],
             'observed_frequencies' => array_map(
                 static fn (int $count): float => $length === 0 ? 0.0 : $count / $length,
                 $counts
