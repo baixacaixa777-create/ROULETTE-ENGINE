@@ -36,7 +36,7 @@ O responsável dispensou explicitamente backup prévio. No momento da aplicaçã
 3. `SUPABASE_URL` está no Blueprint. Configure `SUPABASE_SERVICE_ROLE_KEY` no ambiente privado do serviço com `sb_secret_...` ou a chave legada `service_role`. A chave publishable `sb_publishable` não substitui a credencial de servidor; nunca coloque a chave secreta em commit/chat.
 4. Revisões anteriores confirmaram o deploy `6fc560f` e um ciclo PostgREST completo; validação automática da revisão não está disponível sem Render CLI.
 5. Novas variáveis Telegram/admin permanecem opt-in e não foram configuradas no serviço. Não alterar secrets nem ativar relatórios sem ação privada do responsável.
-6. `/health` e `/status` continuam sem chamadas Supabase/API. `/admin` exige `Authorization: Bearer <ADMIN_DASHBOARD_TOKEN>`.
+6. `/health` aceita `GET` e `HEAD` sem autenticação; o `HEAD` retorna somente os cabeçalhos, para monitores como o UptimeRobot. `/health` e `/status` não consultam Supabase nem a fonte e, portanto, não comprovam a saúde do coletor. `/admin` exige `Authorization: Bearer <ADMIN_DASHBOARD_TOKEN>`.
 
 Render Free pode suspender a aplicação e não garante frequência contínua. O worker não tenta impedir suspensão. Se a interrupção exceder a janela recente que a fonte fornece, a lacuna será sinalizada quando detectável, mas o endpoint observado não oferece paginação histórica confirmada.
 

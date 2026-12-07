@@ -18,8 +18,10 @@ use RouletteEngine\Support\Logger;
 $method = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
 $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
 
-if ($method !== 'GET' && !($method === 'POST' && parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) === '/admin/research')) {
-    header('Allow: GET, POST');
+if ($method !== 'GET'
+    && !($method === 'HEAD' && $path === '/health')
+    && !($method === 'POST' && $path === '/admin/research')) {
+    header($path === '/health' ? 'Allow: GET, HEAD' : 'Allow: GET, POST');
     Response::json(405, ['status' => 'error', 'message' => 'Method not allowed']);
     return;
 }
@@ -27,7 +29,7 @@ if ($method !== 'GET' && !($method === 'POST' && parse_url($_SERVER['REQUEST_URI
 $controller = new HealthController();
 
 if ($path === '/health') {
-    $controller->health();
+    $controller->health($method === 'HEAD');
     return;
 }
 

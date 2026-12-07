@@ -225,6 +225,18 @@ $test = static function (string $name, callable $operation) use (&$passed): void
 
 $parser = new RoundParser('configured-table');
 
+$test('health controller explicitly suppresses the response body for HEAD', static function (): void {
+    $controller = new RouletteEngine\Http\HealthController();
+    ob_start();
+    $controller->health(true);
+    $headBody = ob_get_clean();
+    ob_start();
+    $controller->health();
+    $getBody = ob_get_clean();
+    assertSameValue('', $headBody, 'Headers-only health must not generate a response body.');
+    assertSameValue('{"status":"ok"}', $getBody, 'GET health retains the existing JSON body.');
+});
+
 $test('column mapper validates European roulette numbers', static function (): void {
     $mapper = new ColumnMapper();
     assertSameValue([1, 2, 3, 1, 2, 3, null], array_map(
@@ -1856,11 +1868,14 @@ $command = sprintf(
     escapeshellarg(dirname(__DIR__) . '/public'),
     escapeshellarg(dirname(__DIR__) . '/public/router.php')
 );
+$serverEnv = getenv();
+$serverEnv['ADMIN_DASHBOARD_TOKEN'] = 'fixture-admin-token-0123456789-abcdef';
+$serverEnv['HEALTH_TEST_SECRET'] = 'fixture-secret-must-not-be-exposed';
 $process = proc_open($command, [
     0 => ['pipe', 'r'],
     1 => ['pipe', 'w'],
     2 => ['pipe', 'w'],
-], $pipes);
+], $pipes, null, $serverEnv);
 
 if (!is_resource($process)) {
     throw new RuntimeException('Could not start PHP built-in server.');
@@ -1881,6 +1896,30 @@ try {
         usleep(100_000);
     }
     assertSameValue(['status' => 'ok'], json_decode($health === false ? '' : $health, true), 'GET /health payload.');
+    assertTrue(str_contains($http_response_header[0] ?? '', '200'), 'GET /health must return HTTP 200 without authentication.');
+    assertTrue(!str_contains((string) $health, $serverEnv['ADMIN_DASHBOARD_TOKEN']), 'Health body must not expose credentials.');
+
+    $socket = stream_socket_client("tcp://127.0.0.1:{$port}", $errno, $error, 5);
+    assertTrue(is_resource($socket), 'HEAD /health must accept an HTTP connection.');
+    try {
+        stream_set_timeout($socket, 5);
+        fwrite($socket, "HEAD /health?probe=uptimerobot HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+        $rawHead = stream_get_contents($socket);
+        $socketState = stream_get_meta_data($socket);
+    } finally {
+        fclose($socket);
+    }
+    assertSameValue(false, $socketState['timed_out'], 'HEAD /health must complete promptly.');
+    assertTrue(is_string($rawHead) && str_contains($rawHead, "\r\n\r\n"), 'HEAD /health must return HTTP headers.');
+    [$headHeaders, $headBody] = explode("\r\n\r\n", $rawHead, 2);
+    assertTrue(preg_match('/\AHTTP\/1\.[01] 200\b/', $headHeaders) === 1, 'HEAD /health must return HTTP 200 without authentication.');
+    assertTrue(stripos($headHeaders, 'Content-Type: application/json; charset=utf-8') !== false, 'HEAD /health keeps the GET content type.');
+    assertTrue(stripos($headHeaders, 'Cache-Control: no-store') !== false, 'HEAD /health keeps the GET cache policy.');
+    assertSameValue('', $headBody, 'HEAD /health must not send any body bytes.');
+    assertTrue(!str_contains($headHeaders, $serverEnv['ADMIN_DASHBOARD_TOKEN'])
+        && !str_contains($headHeaders, $serverEnv['HEALTH_TEST_SECRET']), 'Health headers must not expose credentials.');
+    $passed++;
+    echo "PASS public GET and bodyless HEAD health checks\n";
 
     $status = file_get_contents($baseUrl . '/status');
     $statusPayload = json_decode($status === false ? '' : $status, true);
@@ -1893,6 +1932,10 @@ try {
     $notFound = file_get_contents($baseUrl . '/unknown', false, $context);
     assertTrue(is_string($notFound), 'Unknown route should return an error payload.');
     assertTrue(str_contains($http_response_header[0] ?? '', '404'), 'Unknown route should return HTTP 404.');
+    $headContext = stream_context_create(['http' => ['method' => 'HEAD', 'ignore_errors' => true]]);
+    $headStatus = file_get_contents($baseUrl . '/status', false, $headContext);
+    assertSameValue('', $headStatus, 'Disallowed HEAD routes must not return a response body.');
+    assertTrue(str_contains($http_response_header[0] ?? '', '405'), 'HEAD is enabled only for /health.');
     $postContext = stream_context_create([
         'http' => [
             'method' => 'POST',
@@ -1901,6 +1944,10 @@ try {
             'content' => '{}',
         ],
     ]);
+    $postHealth = file_get_contents($baseUrl . '/health', false, $postContext);
+    assertTrue(is_string($postHealth), 'POST /health should return an error payload.');
+    assertTrue(str_contains($http_response_header[0] ?? '', '405'), 'POST /health must remain disallowed.');
+    assertTrue(in_array('Allow: GET, HEAD', $http_response_header, true), 'Health method response must advertise GET and HEAD.');
     $researchResponse = file_get_contents($baseUrl . '/admin/research', false, $postContext);
     assertTrue(is_string($researchResponse), 'Research route should return an unauthorized response without credentials.');
     assertTrue(str_contains($http_response_header[0] ?? '', '401'), 'Research route must require Bearer authorization.');

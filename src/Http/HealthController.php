@@ -6,9 +6,9 @@ namespace RouletteEngine\Http;
 
 final class HealthController
 {
-    public function health(): void
+    public function health(bool $headersOnly = false): void
     {
-        Response::json(200, ['status' => 'ok']);
+        Response::json(200, ['status' => 'ok'], $headersOnly);
     }
 
     public function status(): void
