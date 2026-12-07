@@ -53,6 +53,9 @@ final class ResearchEvaluationEngine
             $ranked = $selection['ranked_columns'];
             $projections[$strategyId] = [
                 'hypothesis' => $selection['hypothesis'],
+                'classification' => 'experimental',
+                'advantage_certified' => false,
+                'operational_decision' => false,
                 'source_round_id' => $latest->roundId,
                 'source_settled_at' => $latest->settledAt->format(DATE_ATOM),
                 'ranked_columns' => $ranked,
@@ -76,6 +79,9 @@ final class ResearchEvaluationEngine
             'strategy_lab' => $strategyLab,
             'next_round_projection' => [
                 'mode' => 'research_projection',
+                'classification' => 'experimental',
+                'advantage_certified' => false,
+                'operational_decision' => false,
                 'generated_at' => (new \DateTimeImmutable('now', new \DateTimeZone('UTC')))->format(DATE_ATOM),
                 'based_on_round_id' => $latest->roundId,
                 'based_on_settled_at' => $latest->settledAt->format(DATE_ATOM),

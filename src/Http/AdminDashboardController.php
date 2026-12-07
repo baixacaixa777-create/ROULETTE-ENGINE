@@ -103,6 +103,9 @@ final class AdminDashboardController
                     $latest = $history[array_key_last($history)];
                     $nextRoundProjection = [
                         'mode' => 'research_projection',
+                        'classification' => 'experimental',
+                        'advantage_certified' => false,
+                        'operational_decision' => false,
                         'based_on_round_id' => $latest->roundId,
                         'based_on_settled_at' => $latest->settledAt->format(DATE_ATOM),
                         'strategies' => (new \RouletteEngine\Roulette\Statistics\StrategyLab(
@@ -223,6 +226,9 @@ final class AdminDashboardController
                 'hypothesis_mode_evaluations' => $evaluations,
                 'next_round_projection' => [
                     'mode' => 'research_projection',
+                    'classification' => 'experimental',
+                    'advantage_certified' => false,
+                    'operational_decision' => false,
                     'strategies' => $strategies,
                 ],
             ]);

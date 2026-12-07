@@ -17,13 +17,13 @@ Plataforma modular de coleta e pesquisa estatística da Immersive Roulette, excl
 
 ## Ciclo operacional do CORVO
 
-- O worker publica resultado observado e uma projeção operacional baseada na frequência das últimas 20 rodadas consolidadas.
-- A projeção registra MODO RISCO (uma coluna), MODO DUPLO (duas colunas) e a rodada-base. O resultado é conferido somente quando a API entrega uma nova rodada resolvida.
-- O ciclo acompanha WIN DIRETO, uma tentativa G1 e RED. Após RED publica o relatório acumulado e zera somente a sequência atual de WINs.
-- A projeção informa o número-gatilho como “Entrada após”; se várias rodadas chegarem no mesmo ciclo do worker, somente a rodada mais recente gera mensagens. Rodadas intermediárias atualizam o estado sem despejar notificações antigas.
+- O Adaptive Engine reavalia onze hipóteses sobre uma janela de 50 rodadas e ordena os candidatos separadamente em cada modo, usando desempenho histórico e recente.
+- A projeção experimental registra MODO RISCO (uma coluna), MODO DUPLO (duas colunas), hipótese e rodada-base. São decisões virtuais sem garantia ou certificação de vantagem.
+- Cada modo acompanha seus próprios acertos, perdas, exposição e G1. Nenhum ciclo novo começa enquanto algum modo estiver pendente; após G1 não há cooldown fixo.
+- A intenção é projetar em até dois resultados quando houver fonte saudável e persistência e publicação disponíveis; falhas ou lacunas impedem prometer essa cadência. No backlog não são criadas projeções retroativas.
 - Os logs incluem idade da última rodada da API e duração do GET/parser (`latest_age_seconds` e `api_fetch_duration_ms`) para separar atraso da fonte de demora de consulta.
-- Estado acumulado e snapshots são append-only em `simulation_runs`; reiniciar o worker não limpa contadores nem repete mensagens já reivindicadas.
-- A frequência histórica é uma heurística descritiva, não uma probabilidade superior garantida nem promessa de acerto.
+- Decisões e snapshots são gravados em `simulation_runs` antes dos resultados correspondentes; decisões sem confirmação temporal não são pontuadas. Reiniciar o worker não limpa contadores nem repete mensagens já reivindicadas.
+- Frequência de projeção, ranking e aprovação em filtro exploratório não comprovam vantagem estatística nem prometem acerto.
 
 ## Execução local
 
@@ -76,7 +76,7 @@ A migration `202612060002_add_column_no.sql` adiciona `column_no` como coluna ge
 ## Módulos estatísticos e publicação
 
 - `src/Roulette/Statistics/` contém mapeamento de coluna, estatísticas de padrões, risco, validação, backtest e simulação virtual.
-- Backtest e simulação recebem callback explícito; `StrategyLab` avalia dez hipóteses separadas em dois modos. Projeções usam apenas resultados liquidados e acompanham métricas walk-forward e comparações.
+- Backtest e simulação recebem callback explícito; `StrategyLab` avalia onze hipóteses separadas em dois modos. A hipótese de frequência mínima usa a ocorrência da coluna menos frequente como gatilho para excluí-la; empate na frequência mínima é inconclusivo e zero é separado.
 - `202612060003_create_simulation_runs.sql` prepara armazenamento de relatórios virtuais auditáveis e ledger de idempotência. Migration 003 já está aplicada em production conforme registro do projeto.
 - Relatórios Telegram são desligados por padrão. Para opt-in, configure `TELEGRAM_REPORTS_ENABLED=true`, `TELEGRAM_BOT_TOKEN` e `TELEGRAM_CHAT_ID` em ambiente privado. Projeções são separadas por hipótese/modo e dependem de fonte saudável.
 - Formatter HTML usa a identidade CORVO DA ROLETA | FREE. Botões opcionais usam `TELEGRAM_STATISTICS_URL` e `TELEGRAM_METHODOLOGY_URL` (HTTPS). Resultados, projeções e startup usam ledger persistente dentro de `simulation_runs`, sem migration adicional.

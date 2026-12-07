@@ -11,6 +11,7 @@ use RouletteEngine\Infrastructure\Http\StreamHttpTransport;
 use RouletteEngine\Persistence\SupabaseRoundRepository;
 use RouletteEngine\Persistence\SupabaseDeliveryLedger;
 use RouletteEngine\Persistence\SupabaseCycleStateRepository;
+use RouletteEngine\Roulette\Domain\Round;
 use RouletteEngine\Roulette\Domain\RoundParser;
 use RouletteEngine\Roulette\Statistics\ColumnEngine;
 use RouletteEngine\Roulette\Statistics\OperationalCycle;
@@ -93,6 +94,7 @@ $telegram = null;
 $telegramFormatter = null;
 $telegramGate = new TelegramNotificationGate();
 $deploymentAnnouncementAttempted = false;
+$lastAdaptiveSourceId = null;
 $telegramMinimumInterval = 300;
 $telegramIntervalValid = true;
 $configuredMinimumInterval = getenv('TELEGRAM_MIN_INTERVAL_SECONDS');
@@ -198,6 +200,14 @@ $publishCycleMessage = static function (string $eventKey, string $eventType, str
     }
 };
 
+$sourceStillCurrent = static function (Round $base) use ($source, $config): bool {
+    $observed = $source->fetch();
+    $latest = $observed === [] ? null : $observed[array_key_last($observed)];
+    return $latest instanceof Round
+        && $latest->roundId === $base->roundId
+        && max(0, time() - $latest->settledAt->getTimestamp()) <= $config->staleAfterSeconds;
+};
+
 Logger::log('info', 'Collector worker started', [
     'table_id' => $config->tableId,
     'interval_seconds' => $pollIntervalSeconds,
@@ -258,12 +268,15 @@ while ($running) {
             );
         }
 
-        if ($researchReady && $telegram !== null && $telegramFormatter !== null) {
+        $observedLatestId = $researchReady
+            ? $report->observedRounds[array_key_last($report->observedRounds)]->roundId
+            : null;
+        if ($researchReady && $observedLatestId !== $lastAdaptiveSourceId) {
             $history = $repository->latestRounds($config->tableId, 5000);
             $cycleState = $cycleStateRepository->latest() ?? OperationalCycle::empty();
-            $strategyLab = new StrategyLab();
+            $strategyLab = new StrategyLab(analysisWindowSize: 50);
 
-            if (!$deploymentAnnouncementAttempted
+            if ($telegram !== null && $telegramFormatter !== null && !$deploymentAnnouncementAttempted
                 && preg_match('/\A[a-fA-F0-9]{7,64}\z/', $deploymentId) === 1) {
                 $deploymentClaimKey = 'deployment-ready:' . strtolower($deploymentId);
                 if ($deliveryLedger->claim($deploymentClaimKey, 'deployment_ready', [
@@ -277,180 +290,106 @@ while ($running) {
                 $deploymentAnnouncementAttempted = true;
             }
 
-            if ($cycleState['last_processed_round_id'] === null && $history !== []) {
-                $baselineIndex = count($history) - 1;
-                if ($report->newRounds !== []) {
-                    foreach ($history as $index => $historyRound) {
-                        if ($historyRound->roundId === $report->newRounds[0]->roundId) {
-                            $baselineIndex = $index - 1;
-                            break;
-                        }
+            if ($history === []) {
+                throw new RuntimeException('Operational analysis requires persisted history.');
+            }
+            $sourceLatest = $report->observedRounds[array_key_last($report->observedRounds)];
+            $historyLatest = $history[array_key_last($history)];
+            if ($sourceLatest->roundId !== $historyLatest->roundId) {
+                throw new RuntimeException('Source and persisted history are not synchronized.');
+            }
+
+            $cursorId = $cycleState['last_processed_round_id'] ?? null;
+            $cursorTime = $cycleState['last_settled_at'] ?? null;
+            if ($cursorId !== null && !is_string($cursorTime)) {
+                throw new RuntimeException('Operational checkpoint is missing its settlement timestamp.');
+            }
+            $cursorFound = $cursorId === null;
+            foreach ($history as $historyRound) {
+                $cursorFound = $cursorFound || $historyRound->roundId === $cursorId;
+            }
+            $processIndices = [];
+            if ($cursorId === null) {
+                // Never create a prospective entry against a result already in the backlog.
+                $processIndices[] = array_key_last($history);
+            } else {
+                $cursorDate = new DateTimeImmutable($cursorTime);
+                foreach ($history as $index => $historyRound) {
+                    if ($historyRound->settledAt > $cursorDate
+                        || ($historyRound->settledAt == $cursorDate && strcmp($historyRound->roundId, $cursorId) > 0)) {
+                        $processIndices[] = $index;
                     }
                 }
-                if ($baselineIndex >= 0) {
-                    $baseline = array_slice($history, 0, $baselineIndex + 1);
-                    $baseRound = $baseline[array_key_last($baseline)];
-                    $validatedSelection = $strategyLab->validatedNextSelection($baseline);
-                    $ranked = $validatedSelection['ranked_columns'] ?? null;
-                    if ($validatedSelection === null) {
-                        Logger::log('info', 'No automatic entry: OOS validation criteria not met', [
-                            'history_round_count' => count($baseline),
-                            'minimum_oos_trials' => 200,
+            }
+            if (count($processIndices) > 1) {
+                Logger::log('warning', 'Historical backlog will not create retrospective projections', [
+                    'backlog_round_count' => count($processIndices),
+                ]);
+            }
+            foreach ($processIndices as $position => $index) {
+                $round = $history[$index];
+                $isLatest = $index === array_key_last($history);
+                $lastSettledAt = $cycleState['last_settled_at'] ?? null;
+                $gapDetected = (!$cursorFound && $position === 0)
+                    || (is_string($lastSettledAt)
+                        && ($round->settledAt->getTimestamp() - (new DateTimeImmutable($lastSettledAt))->getTimestamp())
+                            > max($config->gapThresholdSeconds, $config->staleAfterSeconds));
+                $selection = null;
+                if ($isLatest && !$gapDetected) {
+                    $selection = $strategyLab->adaptiveSelection(array_slice($history, 0, $index + 1));
+                    if (!$sourceStillCurrent($round)) {
+                        Logger::log('warning', 'Experimental projection suspended: source advanced or became stale');
+                        $selection = null;
+                    }
+                }
+                $transition = $operationalCycle->advance($cycleState, $round, $selection, $gapDetected);
+                $cycleState = $cycleStateRepository->append($round->roundId, $transition['state'], $round->settledAt);
+
+                foreach ($transition['events'] as $event) {
+                    $eventRound = $event['round'] ?? $round;
+                    $roundKey = $eventRound->roundId;
+                    $modeId = $event['mode_id'] ?? null;
+                    if (in_array($event['type'], ['gap_reset', 'unverified_reset'], true)) {
+                        Logger::log('warning', 'Pending cycle not settled: gap or missing timely decision confirmation', [
+                            'round_id' => $roundKey,
+                            'reason' => $event['type'],
                         ]);
                     }
-                    $initialized = $operationalCycle->advance(OperationalCycle::empty(), $baseRound, $ranked);
-                    $cycleState = $initialized['state'];
-                    $cycleStateRepository->append($baseRound->roundId, $cycleState, $baseRound->settledAt);
-                    if ($report->newRounds === []) {
-                        foreach ($initialized['events'] as $event) {
-                            if ($event['type'] === 'projection') {
-                                $publishCycleMessage(
-                                    'projection:' . $baseRound->roundId,
-                                    'projection',
-                                    $telegramFormatter->corvoProjection(
-                                        $event['pending']['based_on_number'],
-                                        $event['pending']['risk_columns'],
-                                        $event['pending']['double_columns']
-                                    )
-                                );
-                            }
-                        }
+                    if (!$isLatest || $telegram === null || $telegramFormatter === null) {
+                        continue;
                     }
-                }
-            }
-
-            $latestOutcomeEvent = null;
-            $latestCycleReportEvent = null;
-            $latestProjectionEvent = null;
-            foreach ($report->newRounds as $newRound) {
-                $lastSettledAt = $cycleState['last_settled_at'] ?? null;
-                if (is_string($lastSettledAt) && $newRound->settledAt <= new DateTimeImmutable($lastSettledAt)) {
-                    continue;
-                }
-                $prefix = [];
-                foreach ($history as $historyRound) {
-                    if ($historyRound->settledAt <= $newRound->settledAt) {
-                        $prefix[] = $historyRound;
-                    }
-                }
-                if ($prefix === []) {
-                    continue;
-                }
-                $validatedSelection = $strategyLab->validatedNextSelection($prefix);
-                $ranked = $validatedSelection['ranked_columns'] ?? null;
-                if ($validatedSelection === null) {
-                    Logger::log('info', 'No automatic entry: OOS validation criteria not met', [
-                        'history_round_count' => count($prefix),
-                        'minimum_oos_trials' => 200,
-                    ]);
-                } else {
-                    Logger::log('info', 'Automatic entry passed OOS validation', [
-                        'strategy_id' => $validatedSelection['strategy_id'],
-                        'oos_rounds' => $validatedSelection['oos_rounds'],
-                        'modo_risco_lower_bound' => $validatedSelection['adjusted_lower_bounds']['modo_risco'],
-                        'modo_duplo_lower_bound' => $validatedSelection['adjusted_lower_bounds']['modo_duplo'],
-                    ]);
-                }
-                $gapDetected = false;
-                $lastSettledAt = $cycleState['last_settled_at'] ?? null;
-                if (is_string($lastSettledAt)) {
-                    $gapDetected = ($newRound->settledAt->getTimestamp()
-                        - (new DateTimeImmutable($lastSettledAt))->getTimestamp())
-                        > max($config->gapThresholdSeconds, $config->staleAfterSeconds);
-                }
-                $transition = $operationalCycle->advance($cycleState, $newRound, $ranked, $gapDetected);
-                $cycleState = $transition['state'];
-                $cycleStateRepository->append($newRound->roundId, $cycleState, $newRound->settledAt);
-                $isLatestNewRound = $newRound->roundId === $report->newRounds[array_key_last($report->newRounds)]->roundId;
-                if ($isLatestNewRound && $validatedSelection === null && $cycleState['pending'] === null) {
-                    $publishCycleMessage(
-                        'analysis-wait:' . $newRound->roundId,
-                        'analysis_wait',
-                        $telegramFormatter->corvoAnalyzing($newRound->number)
-                    );
-                }
-                foreach ($transition['events'] as $event) {
-                    if (in_array($event['type'], ['direct', 'g1', 'red', 'g1_pending'], true)) {
-                        $latestOutcomeEvent = $event;
-                    } elseif ($event['type'] === 'cycle_report') {
-                        $latestCycleReportEvent = $event;
-                    } elseif ($event['type'] === 'projection') {
-                        $latestProjectionEvent = $event;
-                    }
-                }
-            }
-
-            if ($report->newRounds !== []) {
-                $suppressedBacklogCount = max(0, count($report->newRounds) - 1);
-                if ($suppressedBacklogCount > 0) {
-                    Logger::log('warning', 'Historical Telegram backlog suppressed; only latest observed round will be published', [
-                        'suppressed_round_count' => $suppressedBacklogCount,
-                        'published_round_id' => $report->newRounds[array_key_last($report->newRounds)]->roundId,
-                    ]);
-                }
-                $latestNewRound = $report->newRounds[array_key_last($report->newRounds)];
-                $eventsToPublish = array_values(array_filter([
-                    $latestOutcomeEvent,
-                    $latestCycleReportEvent,
-                    $latestProjectionEvent,
-                ], static fn (mixed $event): bool => is_array($event)));
-                foreach ($eventsToPublish as $event) {
-                    $eventRound = $event['round'] ?? $latestNewRound;
-                    $roundKey = $eventRound->roundId;
                     if ($event['type'] === 'direct') {
-                        $publishCycleMessage(
-                            'direct:' . $roundKey,
-                            'cycle_direct',
-                            $telegramFormatter->corvoDirectWin(
-                                $eventRound->number,
-                                $eventRound->columnNo,
-                                $cycleState['streak']
-                            )
-                        );
+                        $publishCycleMessage('direct:' . $roundKey . ':' . $modeId, 'cycle_direct',
+                            $telegramFormatter->corvoDirectWin($eventRound->number, $eventRound->columnNo, $event['streak'], $modeId));
                     } elseif ($event['type'] === 'g1') {
-                        $publishCycleMessage(
-                            'g1:' . $roundKey,
-                            'cycle_g1',
-                            $telegramFormatter->corvoG1Win(
-                                $eventRound->number,
-                                $eventRound->columnNo,
-                                $cycleState['streak']
-                            )
-                        );
+                        $publishCycleMessage('g1:' . $roundKey . ':' . $modeId, 'cycle_g1',
+                            $telegramFormatter->corvoG1Win($eventRound->number, $eventRound->columnNo, $event['streak'], $modeId));
                     } elseif ($event['type'] === 'red') {
-                        $publishCycleMessage('red:' . $roundKey, 'cycle_red', $telegramFormatter->corvoRed());
+                        $publishCycleMessage('red:' . $roundKey . ':' . $modeId, 'cycle_red', $telegramFormatter->corvoRed($modeId));
                     } elseif ($event['type'] === 'cycle_report') {
-                        $publishCycleMessage(
-                            'report:' . $roundKey,
-                            'cycle_report',
-                            $telegramFormatter->corvoCycleReport($cycleState)
-                        );
-                    } elseif ($event['type'] === 'projection') {
-                        $publishCycleMessage(
-                            'projection:' . $roundKey,
-                            'projection',
+                        $publishCycleMessage('report:' . $roundKey, 'cycle_report', $telegramFormatter->corvoCycleReport($cycleState));
+                    } elseif ($event['type'] === 'projection' && $sourceStillCurrent($eventRound)) {
+                        $publishCycleMessage('projection:' . $roundKey, 'projection',
                             $telegramFormatter->corvoProjection(
                                 $event['pending']['based_on_number'],
                                 $event['pending']['risk_columns'],
-                                $event['pending']['double_columns']
-                            )
-                        );
-                    } elseif ($event['type'] === 'g1_pending') {
-                        $publishCycleMessage(
-                            'g1-pending:' . $roundKey,
-                            'cycle_g1',
-                            $telegramFormatter->corvoG1Pending(
-                                $eventRound->number,
-                                $eventRound->columnNo
-                            )
-                        );
-                    } elseif ($event['type'] === 'gap_reset') {
-                        Logger::log('warning', 'Pending cycle abandoned across a round-data gap; RED suppressed', [
-                            'round_id' => $eventRound->roundId,
-                        ]);
+                                $event['pending']['double_columns'],
+                                $event['pending']['modes']
+                            ));
+                    } elseif ($event['type'] === 'g1_pending' && $sourceStillCurrent($eventRound)) {
+                        $publishCycleMessage('g1-pending:' . $roundKey . ':' . $modeId, 'cycle_g1',
+                            $telegramFormatter->corvoG1Pending($eventRound->number, $eventRound->columnNo, $modeId));
                     }
                 }
+                if ($isLatest && $selection !== null && $cycleState['pending'] === null
+                    && $telegram !== null && $telegramFormatter !== null) {
+                    $publishCycleMessage('analysis-wait:' . $round->roundId, 'analysis_wait',
+                        $telegramFormatter->corvoAnalyzing($round->number));
+                }
             }
+            // Avoid reloading the full history on every poll. On a failed pass this
+            // stays unchanged, so the next poll can recover a missed checkpoint.
+            $lastAdaptiveSourceId = $sourceLatest->roundId;
         }
     } catch (Throwable $exception) {
         $context = $telegramErrorContext($exception);

@@ -108,6 +108,8 @@ Escopo autorizado pelo responsável: plataforma estatística modular, backtests,
 
 ## Ciclo operacional Telegram
 
+Registro da implementação anterior; o ranking de 20 rodadas e o tratamento conjunto dos modos foram substituídos localmente pelo Adaptive Engine documentado em `ARCHITECTURE.md`.
+
 - [x] Templates operacionais para resultado observado, projeção CORVO, WIN DIRETO, WIN G1, RED e relatório acumulado.
 - [x] Máquina de estados pura: mantém a entrada pendente até o acerto direto, tentativa G1 ou RED; preserva totais acumulados e zera apenas a sequência após RED.
 - [x] Snapshots append-only filtrados em `simulation_runs`, sem migration nova e sem alterações em variáveis do Render.

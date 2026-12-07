@@ -14,7 +14,7 @@ final class PerformanceTracker
             if (($run['mode'] ?? null) !== 'virtual_only' || !isset($run['simulation_id'], $run['metrics'])) {
                 throw new \InvalidArgumentException('Performance history accepts only auditable virtual simulations.');
             }
-            if (($run['metrics']['evaluation_type'] ?? null) === 'delivery_claim') {
+            if (in_array($run['metrics']['evaluation_type'] ?? null, ['delivery_claim', 'corvo_cycle_decision'], true)) {
                 continue;
             }
             $runs[] = [

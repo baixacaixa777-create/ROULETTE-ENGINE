@@ -18,60 +18,62 @@ final class TelegramFormatter
         }
     }
 
-    public function corvoProjection(int $triggerNumber, array $riskColumns, array $doubleColumns): string
+    public function corvoProjection(int $triggerNumber, array $riskColumns, array $doubleColumns, array $modes = []): string
     {
         return $this->frame(
             '🔎 <b>PROJEÇÃO DO CORVO</b>',
             '🎡 Immersive Roulette' . "\n\n" .
+            '🧪 <b>EXPERIMENTAL · VIRTUAL</b> (vantagem não certificada)' . "\n\n" .
             '📊 Modo Duplo: <b>' . self::columns($doubleColumns, ' + ') . '</b>' . "\n\n" .
             '⚠️ Modo Risco: <b>' . self::columns($riskColumns) . '</b>' . "\n\n" .
-            '🎲 PROTEÇÃO até G1' . "\n" .
+            self::operationalModeDetails($modes) .
+            '🎲 Tentativa virtual até G1; recuperação não é garantida.' . "\n" .
             '⏳ Aguardando próximo resultado...' . "\n\n" .
             'Entrada após: <b>' . $triggerNumber . '</b>',
-            'Nada passa despercebido. 18+ | Jogue com responsabilidade.'
+            'Projeção experimental, sem vantagem comprovada ou garantia. Nada passa despercebido. 18+ | Jogue com responsabilidade.'
         );
     }
 
-    public function corvoDirectWin(int $number, ?int $column, int $streak): string
+    public function corvoDirectWin(int $number, ?int $column, int $streak, ?string $modeId = null): string
     {
         return $this->frame(
             '✅ <b>WIN DIRETO</b>',
-            '🎲 Número: <b>' . $number . '</b>' . "\n" .
+            self::modeLine($modeId) . '🎲 Número: <b>' . $number . '</b>' . "\n" .
             '📊 Coluna: <b>' . self::columnLabel($column) . '</b>' . "\n\n" .
             '🏆 Sequência de WINs: <b>' . $streak . '</b>',
             'Nada passa despercebido. 18+ | Jogue com responsabilidade.'
         );
     }
 
-    public function corvoG1Win(int $number, ?int $column, int $streak): string
+    public function corvoG1Win(int $number, ?int $column, int $streak, ?string $modeId = null): string
     {
         return $this->frame(
             '✅ <b>WIN G1</b>',
-            '🎲 Número: <b>' . $number . '</b>' . "\n" .
+            self::modeLine($modeId) . '🎲 Número: <b>' . $number . '</b>' . "\n" .
             '📊 Coluna: <b>' . self::columnLabel($column) . '</b>' . "\n\n" .
             '🏆 Sequência de WINs: <b>' . $streak . '</b>' . "\n" .
-            '⏳ Aguardar 2 rodadas antes da próxima entrada.',
+            'Resultado virtual; um acerto G1 não garante lucro.',
             'Nada passa despercebido. 18+ | Jogue com responsabilidade.'
         );
     }
 
-    public function corvoG1Pending(int $number, ?int $column): string
+    public function corvoG1Pending(int $number, ?int $column, ?string $modeId = null): string
     {
         return $this->frame(
             '⚠️ <b>NÃO DEU DIRETO</b>',
-            '🎲 Número: <b>' . $number . '</b>' . "\n" .
+            self::modeLine($modeId) . '🎲 Número: <b>' . $number . '</b>' . "\n" .
             '📊 Coluna: <b>' . self::columnLabel($column) . '</b>' . "\n\n" .
-            '🎲 FAZER GALE 1' . "\n" .
+            '🎲 G1 VIRTUAL em avaliação' . "\n" .
             '⏳ Aguardando o próximo resultado.',
             'Nada passa despercebido. 18+ | Jogue com responsabilidade.'
         );
     }
 
-    public function corvoRed(): string
+    public function corvoRed(?string $modeId = null): string
     {
         return $this->frame(
             '❌ <b>RED</b>',
-            '📊 Encerrando ciclo...' . "\n" .
+            self::modeLine($modeId) . '📊 Encerrando ciclo...' . "\n" .
             '📋 Gerando relatório de desempenho.',
             'Nada passa despercebido. 18+ | Jogue com responsabilidade.'
         );
@@ -79,21 +81,30 @@ final class TelegramFormatter
 
     public function corvoCycleReport(array $state): string
     {
-        $winsDirect = (int) ($state['wins_direct'] ?? 0);
-        $winsG1 = (int) ($state['wins_g1'] ?? 0);
-        $losses = (int) ($state['losses'] ?? 0);
+        $legacy = is_array($state['legacy_totals'] ?? null) ? $state['legacy_totals'] : [];
+        $winsDirect = max(0, (int) ($state['wins_direct'] ?? 0) - (int) ($legacy['wins_direct'] ?? 0));
+        $winsG1 = max(0, (int) ($state['wins_g1'] ?? 0) - (int) ($legacy['wins_g1'] ?? 0));
+        $losses = max(0, (int) ($state['losses'] ?? 0) - (int) ($legacy['losses'] ?? 0));
         $totalWins = $winsDirect + $winsG1;
         $total = $totalWins + $losses;
-        $accuracy = $total === 0 ? 0 : round($totalWins * 100 / $total, 2);
+        $accuracy = $total === 0 ? 'n/d' : number_format($totalWins * 100 / $total, 2, ',', '.') . '%';
+        $risk = $state['mode_totals']['modo_risco'] ?? null;
+        $riskLine = is_array($risk)
+            ? "\n\n⚠️ Modo Risco — direto: " . (int) ($risk['wins_direct'] ?? 0)
+                . ' · G1: ' . (int) ($risk['wins_g1'] ?? 0) . ' · RED: ' . (int) ($risk['losses'] ?? 0)
+            : '';
+        $legacyLine = $legacy === [] ? '' : "\n\n📁 Legado sem confirmação temporal — direto: "
+            . (int) ($legacy['wins_direct'] ?? 0) . ' · G1: ' . (int) ($legacy['wins_g1'] ?? 0)
+            . ' · RED: ' . (int) ($legacy['losses'] ?? 0);
         return $this->frame(
             '📊 <b>RELATÓRIO DO CORVO</b>',
             '✅ WIN DIRETO: ' . $winsDirect . "\n" .
             '✅ WIN G1: ' . $winsG1 . "\n" .
             '❌ RED: ' . $losses . "\n\n" .
             '🏆 Total de WINs: ' . $totalWins . "\n" .
-            '🎯 Assertividade: ' . number_format($accuracy, 2, ',', '.') . '%' . "\n\n" .
+            '🎯 Assertividade: ' . $accuracy . ' (Modo Duplo, ciclos virtuais confirmados)' . $riskLine . $legacyLine . "\n\n" .
             '🔄 Iniciando novo ciclo...',
-            'Nada passa despercebido. 18+ | Jogue com responsabilidade.'
+            'Resultados virtuais registrados; nem toda projeção registrada é necessariamente publicada. Nada passa despercebido. 18+ | Jogue com responsabilidade.'
         );
     }
 
@@ -124,7 +135,8 @@ final class TelegramFormatter
         }
         return $this->frame(
             '🔭 <b>PROJEÇÃO DE PESQUISA</b>',
-            'Base: rodada ' . self::escape((string) ($projection['based_on_round_id'] ?? 'n/d')) . "\n" .
+            '🧪 Experimental · vantagem não certificada' . "\n" .
+                'Base: rodada ' . self::escape((string) ($projection['based_on_round_id'] ?? 'n/d')) . "\n" .
                 implode("\n", $lines),
             (string) ($projection['interpretation'] ?? 'Projeções algorítmicas separadas por hipótese.')
         );
@@ -207,11 +219,11 @@ final class TelegramFormatter
     {
         return $this->frame(
             '🔎 <b>O CORVO ESTÁ ANALISANDO</b>',
-            '🧠 Possíveis entradas em avaliação.' . "\n" .
-            '📊 Nenhuma estratégia passou os critérios estatísticos nesta rodada.' . "\n" .
+            '🧠 Hipóteses experimentais em avaliação.' . "\n" .
+            '📊 Nenhuma hipótese com seleção disponível nesta rodada.' . "\n" .
             '⏳ Atualização no próximo resultado válido.' . "\n" .
             'ÚLTIMO NÚMERO: <b>' . $number . '</b>',
-            'Projeção suspensa até uma estratégia cumprir a validação.'
+            'Sem projeção nesta rodada; frequência não equivale a vantagem estatística.'
         );
     }
 
@@ -253,6 +265,36 @@ final class TelegramFormatter
     private static function columnLabel(?int $column): string
     {
         return $column === null ? 'zero (sem coluna)' : (string) $column;
+    }
+
+    private static function modeLine(?string $modeId): string
+    {
+        return match ($modeId) {
+            'modo_risco' => '⚠️ Modo Risco (virtual)' . "\n",
+            'modo_duplo' => '📊 Modo Duplo (virtual)' . "\n",
+            default => '',
+        };
+    }
+
+    private static function operationalModeDetails(array $modes): string
+    {
+        $lines = [];
+        foreach (['modo_duplo' => 'Duplo', 'modo_risco' => 'Risco'] as $modeId => $label) {
+            $mode = $modes[$modeId] ?? null;
+            if (!is_array($mode)) {
+                continue;
+            }
+            $direct = $mode['historical']['direct'] ?? [];
+            $interval = $direct['hit_rate_ci95'] ?? null;
+            $ci = is_array($interval)
+                ? self::percent($interval['lower'] ?? null) . '–' . self::percent($interval['upper'] ?? null)
+                : 'n/d';
+            $lines[] = '<b>' . $label . ':</b> ' . self::escape((string) ($mode['strategy_id'] ?? 'n/d'))
+                . ' · OOS ' . (int) ($direct['trials'] ?? 0)
+                . ' · hit ' . self::percent($direct['hit_rate'] ?? null)
+                . ' · IC95 ' . $ci . ' · ROI ' . self::percent($direct['roi'] ?? null);
+        }
+        return $lines === [] ? '' : implode("\n", $lines) . "\n\n";
     }
 
     private static function modeMetrics(array $strategy, string $mode): string

@@ -55,10 +55,11 @@ final class StrategyLab
         foreach ($this->hypotheses() as $strategyId => $hypothesis) {
             $decisions = [];
             for ($index = $minimumTrainingRounds; $index < count($chronologicalRounds); $index++) {
+                $windowSize = $strategyId === 'frequencia_minima_gatilho' ? 50 : $this->analysisWindowSize;
                 $history = array_slice(
                     $chronologicalRounds,
-                    max(0, $index - $this->analysisWindowSize),
-                    min($index, $this->analysisWindowSize)
+                    max(0, $index - $windowSize),
+                    min($index, $windowSize)
                 );
                 $decisions[$index] = $hypothesis['select']($history);
             }
@@ -89,9 +90,10 @@ final class StrategyLab
                 throw new \InvalidArgumentException('Strategy lab requires chronological Round observations.');
             }
         }
-        $window = array_slice($chronologicalRounds, -$this->analysisWindowSize);
         $selections = [];
         foreach ($this->hypotheses() as $strategyId => $hypothesis) {
+            $windowSize = $strategyId === 'frequencia_minima_gatilho' ? 50 : $this->analysisWindowSize;
+            $window = array_slice($chronologicalRounds, -$windowSize);
             $selections[$strategyId] = [
                 'hypothesis' => $hypothesis['description'],
                 'ranked_columns' => $hypothesis['select']($window),
@@ -101,8 +103,190 @@ final class StrategyLab
     }
 
     /**
+     * Rank every hypothesis separately for each mode using only past observations.
+     * The score is an exploratory ordering, not a probability or evidence of an edge.
+     *
+     * @param list<Round> $chronologicalRounds
+     * @return array<string,mixed>
+     */
+    public function adaptiveSelection(array $chronologicalRounds): array
+    {
+        $rounds = array_slice($chronologicalRounds, -5000);
+        $selections = $this->nextSelections($rounds);
+        $count = count($rounds);
+        $training = 30;
+        $gateCount = min(1500, $count);
+        $gateStart = $count - $gateCount;
+        $gateFirstTrial = $gateStart + max(30, intdiv($gateCount, 2));
+        $z = self::normalQuantile(1 - 0.05 / (2 * count($this->hypotheses()) * count(self::MODES)));
+        $rankings = ['modo_risco' => [], 'modo_duplo' => []];
+        $recentIds = [];
+        foreach (array_slice($rounds, -$this->analysisWindowSize) as $round) {
+            $recentIds[$round->roundId] = true;
+        }
+
+        foreach ($this->hypotheses() as $strategyId => $hypothesis) {
+            $decisions = [];
+            $windowSize = $strategyId === 'frequencia_minima_gatilho' ? 50 : $this->analysisWindowSize;
+            for ($index = $training; $index < $count; $index++) {
+                $decisions[$index] = $hypothesis['select'](array_slice(
+                    $rounds,
+                    max(0, $index - $windowSize),
+                    min($index, $windowSize)
+                ));
+            }
+            foreach (self::MODES as $modeId => $mode) {
+                // Process one candidate at a time rather than retaining 22 full audit trails in memory.
+                $evaluation = $this->evaluateMode(
+                    $rounds, $training, 1, 20261206, $strategyId,
+                    $hypothesis['description'], $decisions, $modeId, $mode
+                );
+                $recentRecords = array_slice($evaluation['records'], -$this->analysisWindowSize);
+                $recentDirect = $this->metricsFromRecords($recentRecords, $mode['columns']);
+                $recentCycles = array_values(array_filter(
+                    $evaluation['g1']['records'],
+                    static fn (array $cycle): bool => isset($recentIds[$cycle['cycle_round_id']])
+                ));
+                $recentG1 = $this->recentCycleMetrics($recentCycles);
+                $gateRecords = array_slice($evaluation['records'], max(0, $gateFirstTrial - $training));
+                $gateMetrics = $this->metricsFromRecords($gateRecords, $mode['columns']);
+                $gateInterval = $this->validation->proportionInterval(
+                    $gateMetrics['hits'], $gateMetrics['trials'], $z
+                );
+                $breakEven = $mode['columns'] / 3;
+                $gatePassed = $gateCount >= 400
+                    && $gateMetrics['trials'] >= 200
+                    && $gateInterval !== null
+                    && $gateInterval['lower'] > $breakEven;
+                $historicalG1 = $evaluation['g1'];
+                unset($historicalG1['records']);
+                $historicalDirect = $evaluation['direct'];
+                $ranked = $selections[$strategyId]['ranked_columns'];
+                $rankings[$modeId][] = [
+                    'strategy_id' => $strategyId,
+                    'hypothesis' => $hypothesis['description'],
+                    'mode_id' => $modeId,
+                    'columns' => $ranked === null ? null : array_slice($ranked, 0, $mode['columns']),
+                    'score' => self::adaptiveScore($historicalDirect, $recentDirect, $historicalG1, $recentG1, $breakEven),
+                    'historical' => ['direct' => $historicalDirect, 'g1' => $historicalG1],
+                    'recent' => ['rounds' => count($recentRecords), 'direct' => $recentDirect, 'g1' => $recentG1],
+                    'statistical_gate' => [
+                        'passed' => $gatePassed,
+                        'trials' => $gateMetrics['trials'],
+                        'hits' => $gateMetrics['hits'],
+                        'adjusted_hit_rate_interval' => $gateInterval,
+                        'break_even_hit_rate' => $breakEven,
+                        'minimum_trials' => 200,
+                        'advantage_certified' => false,
+                        'note' => 'Critério OOS exploratório, ajustado por hipótese/modo; reavaliações e dependência temporal não estão corrigidas.',
+                    ],
+                ];
+                unset($evaluation);
+            }
+        }
+
+        $modes = [];
+        foreach ($rankings as $modeId => &$candidates) {
+            usort($candidates, static fn (array $a, array $b): int =>
+                ($b['score'] <=> $a['score']) ?: strcmp($a['strategy_id'], $b['strategy_id'])
+            );
+            $modes[$modeId] = null;
+            foreach ($candidates as $candidate) {
+                if (is_array($candidate['columns']) && count($candidate['columns']) === self::MODES[$modeId]['columns']) {
+                    $modes[$modeId] = $candidate;
+                    break;
+                }
+            }
+        }
+        unset($candidates);
+
+        $distribution = [1 => 0, 2 => 0, 3 => 0, 'zero' => 0];
+        foreach (array_slice($rounds, -$this->analysisWindowSize) as $round) {
+            $distribution[$round->columnNo ?? 'zero']++;
+        }
+        return [
+            'mode' => 'experimental_virtual',
+            'analysis_window' => $this->analysisWindowSize,
+            'history_rounds' => $count,
+            'window_distribution' => $distribution,
+            'modes' => $modes,
+            'rankings' => $rankings,
+            'interpretation' => 'Ranking exploratório, não probabilidade nem certificação de vantagem.',
+        ];
+    }
+
+    /** @param list<array<string,mixed>> $records */
+    private function metricsFromRecords(array $records, int $selectionSize): array
+    {
+        $nets = [];
+        foreach ($records as $record) {
+            if ($record['trial']) {
+                $nets[] = $record['net_units'];
+            }
+        }
+        $hits = count(array_filter($nets, static fn (int $net): bool => $net > 0));
+        return $this->financialMetrics($nets, count($nets) * $selectionSize, $hits, count($nets));
+    }
+
+    /** @param list<array<string,mixed>> $cycles */
+    private function recentCycleMetrics(array $cycles): array
+    {
+        $nets = [];
+        $stake = 0;
+        $directHits = 0;
+        $g1Hits = 0;
+        $fullLosses = 0;
+        foreach ($cycles as $cycle) {
+            $nets[] = $cycle['direct_net_units'];
+            if ($cycle['g1_net_units'] !== null) {
+                $nets[] = $cycle['g1_net_units'];
+            }
+            $stake += $cycle['total_stake_units'];
+            $directHits += $cycle['outcome'] === 'direct_hit' ? 1 : 0;
+            $g1Hits += $cycle['outcome'] === 'g1_recovered' ? 1 : 0;
+            $fullLosses += $cycle['outcome'] === 'full_loss' ? 1 : 0;
+        }
+        return [
+            'cycles' => count($cycles),
+            'direct_hits' => $directHits,
+            'g1_hits' => $g1Hits,
+            'full_losses' => $fullLosses,
+            'unresolved' => count($cycles) - $directHits - $g1Hits - $fullLosses,
+            'net_units' => array_sum($nets),
+            'total_stake_units' => $stake,
+            'roi' => $stake === 0 ? null : array_sum($nets) / $stake,
+            'roi_ci95_approx' => self::meanRoiInterval($nets, $stake),
+            'max_drawdown_units' => (new RiskEngine())->summarize($nets)['max_drawdown_units'],
+        ];
+    }
+
+    private static function adaptiveScore(array $historical, array $recent, array $historicalG1, array $recentG1, float $breakEven): float
+    {
+        // Shrink small samples toward neutral; no value is a predicted success rate.
+        $weight = static fn (int $n): float => $n / ($n + 20);
+        $h = $weight($historical['trials']);
+        $r = $weight($recent['trials']);
+        $hg = $weight($historicalG1['cycles']);
+        $rg = $weight($recentG1['cycles']);
+        $drawdown = $historical['total_stake_units'] === 0 ? 0.0
+            : min(1.0, $historical['max_drawdown_units'] / $historical['total_stake_units']);
+        $recentDrawdown = $recent['total_stake_units'] === 0 ? 0.0
+            : min(1.0, $recent['max_drawdown_units'] / $recent['total_stake_units']);
+        return 0.25 * ($historical['roi'] ?? 0.0) * $h
+            + 0.25 * ($recent['roi'] ?? 0.0) * $r
+            + 0.15 * ($historicalG1['roi'] ?? 0.0) * $hg
+            + 0.15 * ($recentG1['roi'] ?? 0.0) * $rg
+            + 0.10 * (($historical['hit_rate_ci95']['lower'] ?? $breakEven) - $breakEven) * $h
+            + 0.05 * (($recent['hit_rate_ci95']['lower'] ?? $breakEven) - $breakEven) * $r
+            - 0.025 * $drawdown
+            - 0.025 * $recentDrawdown;
+    }
+
+    /**
      * Selects a strategy only when both operational modes clear a multiplicity-adjusted
      * walk-forward lower confidence bound above their break-even hit rate.
+     * Legacy compatibility only; the adaptive engine evaluates gates per mode and
+     * does not use this combined selector as a prerequisite for experimentation.
      *
      * @param list<Round> $chronologicalRounds
      * @return array{strategy_id:string,ranked_columns:list<int>,oos_rounds:int,signal_rate:float,signal_trials:int,adjusted_lower_bounds:array{modo_risco:float,modo_duplo:float}}|null
@@ -162,12 +346,13 @@ final class StrategyLab
             $signalCount = 0;
             $signalTrials = 0;
             $hypothesis = $this->hypotheses()[$strategyId]['select'];
+            $windowSize = $strategyId === 'frequencia_minima_gatilho' ? 50 : $this->analysisWindowSize;
             $recentStart = count($window) - count($recentWindow);
             for ($index = $recentStart; $index < count($window); $index++) {
                 $prior = array_slice(
                     $window,
-                    max(0, $index - $this->analysisWindowSize),
-                    min($index, $this->analysisWindowSize)
+                    max(0, $index - $windowSize),
+                    min($index, $windowSize)
                 );
                 $signalTrials++;
                 $signalCount += $hypothesis($prior) === null ? 0 : 1;
@@ -263,6 +448,9 @@ final class StrategyLab
                             $lastSeen[$round->columnNo] = $offset;
                         }
                     }
+                    if (array_sum($counts) === 0) {
+                        return null;
+                    }
                     $columns = [1, 2, 3];
                     usort($columns, static fn (int $a, int $b): int =>
                         ($counts[$b] <=> $counts[$a])
@@ -270,6 +458,29 @@ final class StrategyLab
                         ?: ($a <=> $b)
                     );
                     return $columns;
+                },
+            ],
+            'frequencia_minima_gatilho' => [
+                'description' => 'Nas últimas 50 rodadas, se a última for a única coluna menos frequente, exclui essa coluna e cobre as outras duas; zero e empates não acionam.',
+                'select' => static function (array $history): ?array {
+                    $window = array_slice($history, -50);
+                    if (count($window) < 50 || $window[array_key_last($window)]->columnNo === null) {
+                        return null;
+                    }
+                    $counts = [1 => 0, 2 => 0, 3 => 0];
+                    foreach ($window as $round) {
+                        if ($round->columnNo !== null) {
+                            $counts[$round->columnNo]++;
+                        }
+                    }
+                    $minimum = min($counts);
+                    $least = array_keys($counts, $minimum, true);
+                    if (count($least) !== 1 || $window[array_key_last($window)]->columnNo !== $least[0]) {
+                        return null;
+                    }
+                    $remaining = array_values(array_filter([1, 2, 3], static fn (int $column): bool => $column !== $least[0]));
+                    usort($remaining, static fn (int $a, int $b): int => ($counts[$b] <=> $counts[$a]) ?: ($a <=> $b));
+                    return $remaining;
                 },
             ],
             'transicao_coluna' => [
@@ -391,6 +602,9 @@ final class StrategyLab
             $round = $rounds[$index];
             $record = [
                 'round_id' => $round->roundId,
+                'decision_based_on_round_id' => $rounds[$index - 1]->roundId,
+                'decision_based_on_settled_at' => $rounds[$index - 1]->settledAt->format(DATE_ATOM),
+                'decision_type' => 'retrospective_walk_forward',
                 'settled_at' => $round->settledAt->format(DATE_ATOM),
                 'observed_number' => $round->number,
                 'observed_column' => $round->columnNo,

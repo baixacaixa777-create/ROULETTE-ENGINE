@@ -114,6 +114,36 @@ function fixtureRound(
     ], JSON_THROW_ON_ERROR))[0];
 }
 
+/** Simulates acknowledgement of a decision write, strictly after the fixture's base result. */
+function confirmFixtureDecision(array $state, Round $base): array
+{
+    if (is_array($state['pending'] ?? null)) {
+        $state['pending']['recorded_at'] = $base->settledAt->modify('+1 microsecond')->format('Y-m-d\TH:i:s.uP');
+    }
+    return $state;
+}
+
+/** @param list<int> $numbers @return list<Round> Synthetic observations only. */
+function syntheticRounds(array $numbers, string $prefix = 'synthetic'): array
+{
+    $origin = new DateTimeImmutable('2026-01-01T00:00:00Z');
+    $rounds = [];
+    foreach ($numbers as $index => $number) {
+        $time = $origin->modify('+' . ($index * 60) . ' seconds');
+        $rounds[] = new Round(
+            $prefix . '-' . $index,
+            'configured-table',
+            $number,
+            $number === 0 ? null : (($number - 1) % 3) + 1,
+            $number === 0 ? 'green' : (in_array($number, [1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36], true) ? 'red' : 'black'),
+            $number === 0 ? 'zero' : ($number % 2 === 0 ? 'even' : 'odd'),
+            $time,
+            $time->modify('+1 second')
+        );
+    }
+    return $rounds;
+}
+
 final class QueueTransport implements HttpTransport
 {
     /** @var list<HttpResponse|Throwable> */
@@ -280,64 +310,57 @@ $test('deployment-ready template preserves the approved identity and footer', st
     assertTrue(str_contains($projection, 'duplo 2-3 (OOS 20 · hit 68,00% [50,00%–80,00%] · ref 64,86% · MC 65,00% · ROI -3,00%)'), 'Projection message should include the double-mode walk-forward metrics, interval and baselines.');
 });
 
-$test('operational cycle persists through direct, G1, and RED transitions', static function (): void {
+$test('operational cycle retains both mode losses and avoids overlapping G1 cycles', static function (): void {
     $cycle = new OperationalCycle();
     $base = fixtureRound('cycle-base', 1, 'red', 'odd', '2026-01-01T00:00:00Z', '2026-01-01T00:00:01Z');
-    $state = $cycle->advance(OperationalCycle::empty(), $base, [2, 3, 1])['state'];
+    $state = confirmFixtureDecision($cycle->advance(OperationalCycle::empty(), $base, [2, 3, 1])['state'], $base);
     assertSameValue([2], $state['pending']['risk_columns'], 'Projection stores the risk selection.');
     assertSameValue([2, 3], $state['pending']['double_columns'], 'Projection stores the double selection.');
 
     unset($state['pending']['based_on_number']);
     $miss = fixtureRound('cycle-miss', 1, 'red', 'odd', '2026-01-01T00:00:02Z', '2026-01-01T00:00:03Z');
     $transition = $cycle->advance($state, $miss, [1, 2, 3]);
-    $state = $transition['state'];
+    $state = confirmFixtureDecision($transition['state'], $miss);
     assertSameValue('awaiting_g1', $state['pending']['stage'], 'First miss must keep the pending cycle open for G1.');
     assertSameValue(1, $state['pending']['based_on_number'], 'Legacy persisted cycle state recovers its trigger number.');
     assertSameValue(false, in_array('projection', array_column($transition['events'], 'type'), true), 'Do not replace an unresolved entry.');
 
     $g1 = fixtureRound('cycle-g1', 5, 'red', 'odd', '2026-01-01T00:00:04Z', '2026-01-01T00:00:05Z');
-    $state = $cycle->advance($state, $g1, null)['state'];
+    $state = $cycle->advance($state, $g1, [2, 3, 1])['state'];
     assertSameValue(1, $state['wins_g1'], 'G1 hit increments the durable cumulative counter.');
     assertSameValue(1, $state['streak'], 'G1 hit increments the win streak.');
-
-    foreach ([8, 9] as $index => $number) {
-        $wait = fixtureRound(
-            'cycle-g1-cooldown-' . $index,
-            $number,
-            $number === 8 ? 'black' : 'red',
-            $number === 8 ? 'even' : 'odd',
-            sprintf('2026-01-01T00:00:%02dZ', 6 + ($index * 2)),
-            sprintf('2026-01-01T00:00:%02dZ', 7 + ($index * 2))
-        );
-        $state = $cycle->advance($state, $wait, null)['state'];
-    }
-    $directBase = fixtureRound('cycle-direct-base', 1, 'red', 'odd', '2026-01-01T00:00:10Z', '2026-01-01T00:00:11Z');
-    $state = $cycle->advance($state, $directBase, [2, 3, 1])['state'];
+    assertSameValue(1, $state['mode_totals']['modo_risco']['direct_losses'], 'Direct risk loss remains recorded after G1.');
+    assertSameValue(1, $state['mode_totals']['modo_duplo']['direct_losses'], 'Direct double loss remains recorded after G1.');
+    $state = confirmFixtureDecision($state, $g1);
     $directMiss = fixtureRound('cycle-direct-miss', 1, 'red', 'odd', '2026-01-01T00:00:12Z', '2026-01-01T00:00:13Z');
-    $state = $cycle->advance($state, $directMiss, [1, 2, 3])['state'];
+    $state = confirmFixtureDecision($cycle->advance($state, $directMiss, [1, 2, 3])['state'], $directMiss);
     $red = fixtureRound('cycle-red', 4, 'black', 'even', '2026-01-01T00:00:14Z', '2026-01-01T00:00:15Z');
     $transition = $cycle->advance($state, $red, [1, 2, 3]);
-    assertSameValue(['red', 'cycle_report', 'projection'], array_column($transition['events'], 'type'), 'RED must trigger the report and next projection.');
+    assertSameValue(['red', 'red', 'cycle_report', 'projection'], array_column($transition['events'], 'type'), 'Each mode records its own RED before the next cycle.');
     assertSameValue(1, $transition['state']['wins_g1'], 'Accumulated wins survive RED.');
     assertSameValue(1, $transition['state']['losses'], 'RED increments cumulative losses.');
+    assertSameValue(1, $transition['state']['mode_totals']['modo_risco']['losses'], 'Risk RED is independently counted.');
     assertSameValue(0, $transition['state']['streak'], 'RED resets only the current win streak.');
 });
 
-$test('double-mode column hit counts as a direct win even when risk column misses', static function (): void {
+$test('double hit does not incorrectly settle a risk-mode miss', static function (): void {
     $cycle = new OperationalCycle();
     $base = fixtureRound('cycle-double-base', 20, 'black', 'even', '2026-01-01T00:01:00Z', '2026-01-01T00:01:01Z');
-    $state = $cycle->advance(OperationalCycle::empty(), $base, [2, 1, 3])['state'];
+    $state = confirmFixtureDecision($cycle->advance(OperationalCycle::empty(), $base, [2, 1, 3])['state'], $base);
     $hit = fixtureRound('cycle-double-hit-22', 22, 'black', 'even', '2026-01-01T00:01:02Z', '2026-01-01T00:01:03Z');
     $transition = $cycle->advance($state, $hit, [1, 2, 3]);
     assertSameValue(1, $transition['state']['wins_direct'], 'Number 22 maps to column 1 and is covered by the 2+1 double projection.');
-    assertSameValue(0, $transition['state']['wins_g1'], 'A direct double-mode hit must not wait for G1.');
-    assertSameValue('direct', $transition['events'][0]['type'], 'The covered outcome is classified as a direct win.');
+    assertSameValue(0, $transition['state']['mode_totals']['modo_risco']['wins_direct'], 'The risk selection missed.');
+    assertSameValue(1, $transition['state']['mode_totals']['modo_risco']['direct_losses'], 'The risk-mode loss remains visible.');
+    assertSameValue('awaiting_g1', $transition['state']['pending']['modes']['modo_risco']['stage'], 'Only risk continues to G1.');
+    assertSameValue('resolved', $transition['state']['pending']['modes']['modo_duplo']['stage'], 'Double stays resolved.');
+    assertTrue(!in_array('projection', array_column($transition['events'], 'type'), true), 'No new cycle overlaps the pending risk G1.');
 });
 
 $test('operational cycle suppresses RED across detected source gaps', static function (): void {
     $cycle = new OperationalCycle();
     $base = fixtureRound('gap-base', 7, 'red', 'odd', '2026-01-01T00:00:00Z', '2026-01-01T00:00:01Z');
-    $state = $cycle->advance(OperationalCycle::empty(), $base, [2, 3, 1])['state'];
+    $state = confirmFixtureDecision($cycle->advance(OperationalCycle::empty(), $base, [2, 3, 1])['state'], $base);
     $afterGap = fixtureRound('gap-next', 4, 'black', 'even', '2026-01-01T00:03:00Z', '2026-01-01T00:03:01Z');
     $transition = $cycle->advance($state, $afterGap, null, true);
     assertSameValue(0, $transition['state']['losses'], 'A missing interval must not be settled as a RED.');
@@ -345,36 +368,70 @@ $test('operational cycle suppresses RED across detected source gaps', static fun
     assertSameValue(['gap_reset'], array_column($transition['events'], 'type'), 'Gap handling emits only the reset event without a validated selection.');
 });
 
-$test('operational cycle waits two observed rounds after a G1 win', static function (): void {
+$test('operational cycle projects immediately after G1 without a fixed cooldown', static function (): void {
     $cycle = new OperationalCycle();
     $base = fixtureRound('cooldown-base', 20, 'black', 'even', '2026-01-01T00:02:00Z', '2026-01-01T00:02:01Z');
-    $state = $cycle->advance(OperationalCycle::empty(), $base, [2, 3, 1])['state'];
+    $state = confirmFixtureDecision($cycle->advance(OperationalCycle::empty(), $base, [2, 3, 1])['state'], $base);
     $directMiss = fixtureRound('cooldown-direct-miss', 1, 'red', 'odd', '2026-01-01T00:02:02Z', '2026-01-01T00:02:03Z');
-    $state = $cycle->advance($state, $directMiss, [1, 2, 3])['state'];
+    $state = confirmFixtureDecision($cycle->advance($state, $directMiss, [1, 2, 3])['state'], $directMiss);
     $g1Hit = fixtureRound('cooldown-g1-hit', 5, 'red', 'odd', '2026-01-01T00:02:04Z', '2026-01-01T00:02:05Z');
     $transition = $cycle->advance($state, $g1Hit, [2, 1, 3]);
     $state = $transition['state'];
-    assertSameValue(['g1'], array_column($transition['events'], 'type'), 'G1 win starts cooldown instead of projecting immediately.');
-    assertSameValue(2, $state['cooldown_rounds'], 'Two subsequent observed rounds are held.');
+    assertSameValue(['g1', 'g1', 'projection'], array_column($transition['events'], 'type'), 'Both G1 outcomes finish before a new projection on the same base.');
+    assertSameValue(0, $state['cooldown_rounds'], 'The old cooldown is removed.');
+    assertSameValue($g1Hit->roundId, $state['pending']['based_on_round_id'], 'The new cycle starts no later than two outcomes after its predecessor.');
+    assertSameValue([], $cycle->advance($state, $g1Hit, [2, 1, 3])['events'], 'Reprocessing the same round cannot replace a pending cycle.');
+});
 
-    foreach ([8, 9] as $index => $number) {
-        $round = fixtureRound(
-            'cooldown-wait-' . $index,
-            $number,
-            $number === 8 ? 'black' : 'red',
-            $number === 8 ? 'even' : 'odd',
-            sprintf('2026-01-01T00:02:%02dZ', 6 + ($index * 2)),
-            sprintf('2026-01-01T00:02:%02dZ', 7 + ($index * 2))
-        );
-        $transition = $cycle->advance($state, $round, [2, 1, 3]);
-        $state = $transition['state'];
-        assertTrue(!in_array('projection', array_column($transition['events'], 'type'), true), 'No entry is projected during either cooldown round.');
+$test('unverified or late decisions are never scored as prospective results', static function (): void {
+    $cycle = new OperationalCycle();
+    $base = fixtureRound('audit-base', 1, 'red', 'odd', '2026-01-01T00:03:00Z', '2026-01-01T00:03:01Z');
+    $next = fixtureRound('audit-result', 2, 'black', 'even', '2026-01-01T00:03:02Z', '2026-01-01T00:03:03Z');
+    $state = $cycle->advance(OperationalCycle::empty(), $base, [2, 3, 1])['state'];
+    $late = $state;
+    $late['pending']['recorded_at'] = $next->settledAt->format(DATE_ATOM);
+    foreach ([$state, $late] as $unverified) {
+        $transition = $cycle->advance($unverified, $next, null);
+        assertSameValue(['unverified_reset'], array_column($transition['events'], 'type'), 'Missing or non-prior confirmation must abandon the cycle.');
+        assertSameValue(0, $transition['state']['wins_direct'], 'No retrospective win may be fabricated.');
+        assertSameValue(0, $transition['state']['losses'], 'No retrospective loss may be fabricated either.');
+        assertSameValue(null, $transition['state']['pending'], 'Unverifiable pending decisions are closed.');
     }
-    assertSameValue(0, $state['cooldown_rounds'], 'Cooldown ends after two observed rounds.');
+});
 
-    $resume = fixtureRound('cooldown-resume', 10, 'black', 'even', '2026-01-01T00:02:10Z', '2026-01-01T00:02:11Z');
-    $transition = $cycle->advance($state, $resume, [2, 1, 3]);
-    assertTrue(in_array('projection', array_column($transition['events'], 'type'), true), 'Signal generation resumes on the round after the two-round pause.');
+$test('legacy results and losses remain visible but are excluded from confirmed accuracy', static function (): void {
+    $state = [
+        'last_processed_round_id' => 'legacy-previous',
+        'last_settled_at' => '2026-01-01T00:00:01Z',
+        'wins_direct' => 2,
+        'wins_g1' => 1,
+        'losses' => 2,
+        'streak' => 3,
+    ];
+    $next = fixtureRound('legacy-next', 1, 'red', 'odd', '2026-01-01T00:00:02Z', '2026-01-01T00:00:03Z');
+    $result = (new OperationalCycle())->advance($state, $next, null)['state'];
+    assertSameValue(2, $result['losses'], 'Previously recorded legacy full losses cannot be discarded.');
+    assertSameValue(3, $result['mode_totals']['modo_duplo']['direct_losses'], 'Legacy resolved G1 and RED cycles each imply a direct loss.');
+    assertSameValue(2, $result['legacy_totals']['losses'], 'The legacy baseline remains auditable.');
+    assertSameValue(0, $result['streak'], 'Unverified historical streaks must not be presented as confirmed streaks.');
+    $message = (new TelegramFormatter())->corvoCycleReport($result);
+    assertTrue(str_contains($message, 'Assertividade: n/d'), 'No confirmed cycles means accuracy is unavailable, not the legacy rate.');
+    assertTrue(str_contains($message, 'Legado sem confirmação temporal') && str_contains($message, 'RED: 2'), 'Legacy wins and losses remain visible with their limitation.');
+});
+
+$test('backlogged G1 cannot be scored if its retry was acknowledged after the result', static function (): void {
+    $cycle = new OperationalCycle();
+    $base = fixtureRound('backlog-base', 1, 'red', 'odd', '2026-01-01T00:04:00Z', '2026-01-01T00:04:01Z');
+    $miss = fixtureRound('backlog-direct', 1, 'red', 'odd', '2026-01-01T00:04:02Z', '2026-01-01T00:04:03Z');
+    $g1 = fixtureRound('backlog-g1', 2, 'black', 'even', '2026-01-01T00:04:04Z', '2026-01-01T00:04:05Z');
+    $state = confirmFixtureDecision($cycle->advance(OperationalCycle::empty(), $base, [2, 3])['state'], $base);
+    $transition = $cycle->advance($state, $miss, null);
+    assertSameValue(1, $transition['state']['mode_totals']['modo_risco']['direct_losses'], 'The prior confirmed direct loss is preserved.');
+    $lateState = confirmFixtureDecision($transition['state'], $g1);
+    $result = $cycle->advance($lateState, $g1, null);
+    assertSameValue(['unverified_reset'], array_column($result['events'], 'type'), 'A decision reconstructed after G1 is not a live retry.');
+    assertSameValue(0, $result['state']['mode_totals']['modo_risco']['wins_g1'], 'No G1 success is invented during recovery.');
+    assertSameValue(1, $result['state']['mode_totals']['modo_risco']['direct_losses'], 'Earlier losses remain in the audit.');
 });
 
 $test('automatic strategy selection remains off until OOS validation is sufficient', static function () use ($parser): void {
@@ -416,11 +473,12 @@ $test('operational Telegram templates use the requested CORVO messages', static 
     assertTrue(str_contains($projection, 'Modo Duplo: <b>2 + 3</b>'), 'Projection prints both double columns.');
     assertTrue(str_contains($projection, 'Modo Risco: <b>2</b>'), 'Projection prints the risk column.');
     assertTrue(str_contains($projection, 'Entrada após: <b>17</b>'), 'Projection shows the trigger number instead of its round ID.');
+    assertTrue(str_contains($projection, 'EXPERIMENTAL') && str_contains($projection, 'vantagem não certificada'), 'Uncertified projections must be clearly experimental.');
     assertTrue(str_contains($formatter->corvoDirectWin(5, 2, 4), 'WIN DIRETO'), 'Direct-win template is available.');
     assertTrue(str_contains($formatter->corvoG1Win(5, 2, 4), 'WIN G1'), 'G1 template is available.');
-    assertTrue(str_contains($formatter->corvoG1Win(5, 2, 4), 'Aguardar 2 rodadas'), 'G1 win template explains the two-round cooldown.');
+    assertTrue(!str_contains($formatter->corvoG1Win(5, 2, 4), 'Aguardar 2 rodadas'), 'G1 template must not promise a removed cooldown.');
     assertTrue(str_contains($formatter->corvoAnalyzing(31), 'O CORVO ESTÁ ANALISANDO'), 'Analysis-wait message keeps the CORVO identity.');
-    assertTrue(str_contains($formatter->corvoAnalyzing(31), 'Nenhuma estratégia passou os critérios estatísticos'), 'Analysis-wait message explains why no projection was sent.');
+    assertTrue(str_contains($formatter->corvoAnalyzing(31), 'Nenhuma hipótese com seleção disponível'), 'Analysis-wait message must not confuse a missing signal with certification.');
     assertTrue(str_contains($formatter->corvoAnalyzing(31), 'ÚLTIMO NÚMERO: <b>31</b>'), 'Analysis-wait message includes the latest observed number.');
     assertTrue(str_contains($formatter->corvoRed(), 'Encerrando ciclo'), 'RED template is available.');
     assertTrue(str_contains($formatter->corvoCycleReport(['wins_direct' => 2, 'wins_g1' => 1, 'losses' => 1]), 'Assertividade: 75,00%'), 'Cycle report computes cumulative accuracy.');
@@ -432,6 +490,7 @@ $test('operational cycle snapshots use the existing append-only Supabase table',
     $transport = new QueueTransport([
         new HttpResponse(200, '[]'),
         new HttpResponse(201, ''),
+        new HttpResponse(201, json_encode([['simulation_id' => hash('sha256', 'corvo-cycle:configured-table:cycle-persisted-round')]], JSON_THROW_ON_ERROR)),
     ]);
     $repository = new SupabaseCycleStateRepository(
         new RetryingHttpClient($transport, 1, 0),
@@ -442,12 +501,62 @@ $test('operational cycle snapshots use the existing append-only Supabase table',
     assertSameValue(null, $repository->latest(), 'No cycle state should produce a null bootstrap state.');
     $round = fixtureRound('cycle-persisted-round', 8, 'black', 'even', '2026-01-01T00:00:00Z', '2026-01-01T00:00:01Z');
     $state = (new OperationalCycle())->advance(OperationalCycle::empty(), $round, [2, 3, 1])['state'];
-    $repository->append($round->roundId, $state, $round->settledAt);
+    $confirmed = $repository->append($round->roundId, $state, $round->settledAt);
     assertTrue(str_contains($transport->calls[0]['url'], 'corvo_operational_cycle'), 'Latest-state query must filter the cycle snapshots.');
     $payload = json_decode((string) $transport->calls[1]['body'], true, 32, JSON_THROW_ON_ERROR);
     assertSameValue(1, count($payload), 'Cycle snapshot is inserted as one flat PostgREST row.');
     assertSameValue($round->roundId, $payload[0]['metrics']['round_id'], 'Snapshot records the consolidated source round.');
     assertSameValue([2], $payload[0]['metrics']['state']['pending']['risk_columns'], 'Snapshot persists pending selections.');
+    assertSameValue('corvo_cycle_decision', $payload[0]['metrics']['evaluation_type'], 'The prospective decision is written first.');
+    assertSameValue(null, $payload[0]['metrics']['state']['pending']['recorded_at'], 'Candidate does not claim acknowledgement before it is written.');
+    $checkpoint = json_decode((string) $transport->calls[2]['body'], true, 32, JSON_THROW_ON_ERROR);
+    assertSameValue('corvo_operational_cycle', $checkpoint[0]['metrics']['evaluation_type'], 'Checkpoint follows the decision write.');
+    assertTrue(is_string($confirmed['pending']['recorded_at']), 'The returned state records an acknowledgement timestamp.');
+    assertSameValue($confirmed['pending']['recorded_at'], $checkpoint[0]['metrics']['decision_acknowledged_at'], 'Acknowledgement is durably recorded without backdating.');
+});
+
+$test('cycle decisions fail closed on write failure or duplicate checkpoint', static function (): void {
+    $base = fixtureRound('cycle-failure', 1, 'red', 'odd', '2026-01-01T00:00:00Z', '2026-01-01T00:00:01Z');
+    $state = (new OperationalCycle())->advance(OperationalCycle::empty(), $base, [2, 3])['state'];
+    $firstFailure = new QueueTransport([new HttpResponse(500, '')]);
+    $repository = new SupabaseCycleStateRepository(
+        new RetryingHttpClient($firstFailure, 1, 0), 'https://project.supabase.co', 'sb_secret_test_key', 'configured-table'
+    );
+    assertThrows(HttpException::class, static fn () => $repository->append($base->roundId, $state, $base->settledAt), 'A failed decision write must not produce a confirmed checkpoint.');
+    assertSameValue(1, count($firstFailure->calls), 'A failed first phase cannot write the checkpoint.');
+    $conflict = new QueueTransport([new HttpResponse(201, ''), new HttpResponse(201, '[]')]);
+    $repository = new SupabaseCycleStateRepository(
+        new RetryingHttpClient($conflict, 1, 0), 'https://project.supabase.co', 'sb_secret_test_key', 'configured-table'
+    );
+    assertThrows(RuntimeException::class, static fn () => $repository->append($base->roundId, $state, $base->settledAt), 'Only the confirmed checkpoint winner may publish.');
+    assertSameValue(2, count($conflict->calls), 'Decision must precede the checkpoint claim.');
+});
+
+$test('prospective audit records every hypothesis without attributing stale analyses to a new round', static function (): void {
+    $rounds = syntheticRounds(array_map(static fn (int $index): int => ($index % 3) + 1, range(0, 59)), 'audit-rankings');
+    $base = $rounds[array_key_last($rounds)];
+    $analysis = (new StrategyLab(analysisWindowSize: 50))->adaptiveSelection($rounds);
+    $state = (new OperationalCycle())->advance(OperationalCycle::empty(), $base, $analysis)['state'];
+    $response = new HttpResponse(201, json_encode([
+        ['simulation_id' => hash('sha256', 'corvo-cycle:configured-table:' . $base->roundId)],
+    ], JSON_THROW_ON_ERROR));
+    $transport = new QueueTransport([new HttpResponse(201, ''), $response]);
+    $repository = new SupabaseCycleStateRepository(
+        new RetryingHttpClient($transport, 1, 0), 'https://project.supabase.co', 'sb_secret_test_key', 'configured-table'
+    );
+    $repository->append($base->roundId, $state, $base->settledAt);
+    $candidate = json_decode((string) $transport->calls[0]['body'], true, 64, JSON_THROW_ON_ERROR)[0]['metrics']['state'];
+    assertSameValue(11, count($candidate['hypothesis_decisions']['modo_risco']), 'Every risk hypothesis is recorded before the next result.');
+    assertSameValue(11, count($candidate['hypothesis_decisions']['modo_duplo']), 'Every double hypothesis is recorded independently.');
+    assertSameValue($base->roundId, $state['last_analysis']['based_on_round_id'], 'Each analysis carries its actual base round.');
+    $state['last_analysis']['based_on_round_id'] = 'older-round';
+    $transport = new QueueTransport([new HttpResponse(201, ''), $response]);
+    $repository = new SupabaseCycleStateRepository(
+        new RetryingHttpClient($transport, 1, 0), 'https://project.supabase.co', 'sb_secret_test_key', 'configured-table'
+    );
+    $repository->append($base->roundId, $state, $base->settledAt);
+    $candidate = json_decode((string) $transport->calls[0]['body'], true, 64, JSON_THROW_ON_ERROR)[0]['metrics']['state'];
+    assertSameValue([], $candidate['hypothesis_decisions'], 'An older ranking must not be recorded as a new decision.');
 });
 
 $test('frequency projection ranks only the configured fifty-round analysis window', static function (): void {
@@ -469,6 +578,109 @@ $test('frequency projection ranks only the configured fifty-round analysis windo
     }
     $selections = (new StrategyLab(analysisWindowSize: 50))->nextSelections($rounds);
     assertSameValue([2, 1, 3], $selections['frequencia_janela']['ranked_columns'], 'Older column-1 rounds must fall outside the last-50 frequency window.');
+});
+
+$test('minimum-frequency trigger excludes the unique least frequent column and separates zero', static function (): void {
+    $lab = new StrategyLab(analysisWindowSize: 50);
+    $numbers = [...array_fill(0, 20, 1), ...array_fill(0, 16, 2), ...array_fill(0, 11, 3), 0, 0, 3];
+    $rounds = syntheticRounds($numbers, 'minimum-trigger');
+    $selections = $lab->nextSelections($rounds);
+    assertSameValue([1, 2], $selections['frequencia_minima_gatilho']['ranked_columns'], 'The unique least frequent column 3 is the trigger, not a selected column.');
+    assertSameValue([1, 2], (new StrategyLab(analysisWindowSize: 20))->nextSelections($rounds)['frequencia_minima_gatilho']['ranked_columns'], 'This hypothesis always uses its explicit 50-round window.');
+    assertSameValue(null, $lab->nextSelections(array_slice($rounds, 0, 49))['frequencia_minima_gatilho']['ranked_columns'], 'A complete 50-round window is required.');
+    $notTriggered = syntheticRounds([...$numbers, 1], 'minimum-inactive');
+    assertSameValue(null, $lab->nextSelections($notTriggered)['frequencia_minima_gatilho']['ranked_columns'], 'The minimum column must be the latest result.');
+    $tie = syntheticRounds([...array_fill(0, 18, 1), ...array_fill(0, 15, 2), ...array_fill(0, 16, 3), 2], 'minimum-tie');
+    assertSameValue(null, $lab->nextSelections($tie)['frequencia_minima_gatilho']['ranked_columns'], 'A tie for minimum is inconclusive.');
+    $afterZero = syntheticRounds([...array_fill(0, 19, 1), ...array_fill(0, 17, 2), ...array_fill(0, 13, 3), 0], 'minimum-zero');
+    $zeroSelections = $lab->nextSelections($afterZero);
+    assertSameValue(null, $zeroSelections['frequencia_minima_gatilho']['ranked_columns'], 'Zero cannot be a minimum-column trigger.');
+    assertSameValue([2, 3, 1], $zeroSelections['distribuicao_apos_zero']['ranked_columns'], 'The separate post-zero hypothesis still triggers.');
+    $adaptive = $lab->adaptiveSelection($rounds);
+    assertSameValue(2, $adaptive['window_distribution']['zero'], 'Zero remains a separate count in the adaptive window.');
+    assertSameValue(11, count($adaptive['rankings']['modo_risco']), 'An inactive trigger never suppresses other hypotheses.');
+});
+
+$test('adaptive ranking reprocesses every mode and independently applies the OOS gate', static function (): void {
+    $rounds = syntheticRounds(array_map(static fn (int $index): int => ($index % 2) + 1, range(0, 409)), 'adaptive-gate');
+    $adaptive = (new StrategyLab(analysisWindowSize: 50))->adaptiveSelection($rounds);
+    assertSameValue('experimental_virtual', $adaptive['mode'], 'A ranking is experimental rather than a probability.');
+    assertSameValue(11, count($adaptive['rankings']['modo_risco']), 'Risk evaluates all hypotheses.');
+    assertSameValue(11, count($adaptive['rankings']['modo_duplo']), 'Double evaluates all hypotheses.');
+    $byMode = [];
+    foreach ($adaptive['rankings'] as $mode => $candidates) {
+        foreach ($candidates as $candidate) {
+            $byMode[$mode][$candidate['strategy_id']] = $candidate;
+        }
+    }
+    $risk = $byMode['modo_risco']['permanencia_coluna'];
+    $double = $byMode['modo_duplo']['permanencia_coluna'];
+    assertSameValue(false, $risk['statistical_gate']['passed'], 'The deliberately losing risk mode fails independently.');
+    assertSameValue(true, $double['statistical_gate']['passed'], 'The deliberately winning double mode can pass the exploratory filter by itself.');
+    assertSameValue(false, $double['statistical_gate']['advantage_certified'], 'An exploratory repeated gate is not a certification of an advantage.');
+    assertTrue($risk['historical']['direct']['losses'] > 0, 'Historical losses are retained.');
+    assertSameValue(50, $risk['recent']['rounds'], 'Recent comparison spans the last 50 observed outcomes.');
+    assertTrue(array_key_exists('max_drawdown_units', $risk['recent']['direct']), 'Recent drawdown is compared.');
+    assertTrue(array_key_exists('roi_ci95_approx', $risk['recent']['g1']), 'Recent G1 ROI uncertainty is exposed.');
+    assertTrue($risk['statistical_gate']['trials'] >= 200, 'Each mode retains the 200 OOS trial minimum.');
+});
+
+$test('adaptive ranking refreshes its decisions on the next observation', static function (): void {
+    $lab = new StrategyLab(analysisWindowSize: 50);
+    $numbers = [...array_fill(0, 25, 1), ...array_fill(0, 25, 2)];
+    $first = $lab->adaptiveSelection(syntheticRounds($numbers, 'refresh-a'));
+    $second = $lab->adaptiveSelection(syntheticRounds([...$numbers, 1], 'refresh-b'));
+    $lookup = static function (array $rankings): array {
+        foreach ($rankings['modo_risco'] as $candidate) {
+            if ($candidate['strategy_id'] === 'frequencia_janela') {
+                return $candidate['columns'];
+            }
+        }
+        throw new RuntimeException('Frequency candidate missing.');
+    };
+    assertSameValue([2], $lookup($first['rankings']), 'The most recent column resolves the original frequency tie.');
+    assertSameValue([1], $lookup($second['rankings']), 'The next observation must cause the hypothesis to be recomputed.');
+});
+
+$test('separate adaptive selections are stored for the two modes', static function (): void {
+    $cycle = new OperationalCycle();
+    $base = syntheticRounds([1], 'separate-selection')[0];
+    $selection = ['modes' => [
+        'modo_risco' => ['strategy_id' => 'risk_hypothesis', 'columns' => [3]],
+        'modo_duplo' => ['strategy_id' => 'double_hypothesis', 'columns' => [1, 2]],
+    ]];
+    $state = $cycle->advance(OperationalCycle::empty(), $base, $selection)['state'];
+    assertSameValue([3], $state['pending']['risk_columns'], 'Risk does not inherit the double selection.');
+    assertSameValue([1, 2], $state['pending']['double_columns'], 'Double keeps its own selection.');
+    assertSameValue('risk_hypothesis', $state['pending']['modes']['modo_risco']['strategy_id'], 'Risk hypothesis is auditable.');
+    assertSameValue('double_hypothesis', $state['pending']['modes']['modo_duplo']['strategy_id'], 'Double hypothesis is auditable.');
+    $state = confirmFixtureDecision($state, $base);
+    $next = syntheticRounds([1, 3, 3], 'separate-selection');
+    $direct = $cycle->advance($state, $next[1], $selection);
+    assertSameValue(1, $direct['state']['mode_totals']['modo_risco']['wins_direct'], 'Risk can win directly while the independently selected double mode loses.');
+    assertSameValue(1, $direct['state']['mode_totals']['modo_duplo']['direct_losses'], 'Double loss is not hidden by the risk win.');
+    assertSameValue(2, $direct['state']['mode_totals']['modo_risco']['net_units'], 'Risk return uses its own single-column stake.');
+    assertSameValue(-2, $direct['state']['mode_totals']['modo_duplo']['net_units'], 'Double return includes both losing stakes.');
+    $state = confirmFixtureDecision($direct['state'], $next[1]);
+    $resolved = $cycle->advance($state, $next[2], $selection);
+    assertSameValue(1, $resolved['state']['mode_totals']['modo_duplo']['losses'], 'Double full loss is recorded independently after G1.');
+    assertSameValue(-6, $resolved['state']['mode_totals']['modo_duplo']['net_units'], 'Both direct and doubled G1 losses are retained.');
+    assertSameValue(1, $resolved['state']['mode_totals']['modo_risco']['wins_direct'], 'Resolved risk win is not scored twice.');
+});
+
+$test('adaptive engine handles a 5000-round synthetic history within a bounded memory footprint', static function (): void {
+    $rounds = syntheticRounds(array_map(static fn (int $index): int => $index % 37, range(0, 4999)), 'adaptive-volume');
+    $start = hrtime(true);
+    $result = (new StrategyLab(analysisWindowSize: 50))->adaptiveSelection($rounds);
+    $seconds = (hrtime(true) - $start) / 1_000_000_000;
+    assertSameValue(5000, $result['history_rounds'], 'The entire configured historical limit is evaluated.');
+    assertSameValue(11, count($result['rankings']['modo_duplo']), 'Full-volume ranking retains all candidates.');
+    assertTrue(memory_get_peak_usage(true) < 512 * 1024 * 1024, 'One-candidate-at-a-time processing must stay below 512 MiB in this fixture.');
+    $state = (new OperationalCycle())->advance(OperationalCycle::empty(), $rounds[array_key_last($rounds)], $result)['state'];
+    $snapshotBytes = strlen(json_encode($state, JSON_THROW_ON_ERROR));
+    assertTrue($snapshotBytes < 150_000, 'A cycle checkpoint should not retain full per-round backtest records.');
+    echo sprintf("INFO adaptive 5000 synthetic rounds: %.2fs, peak %.1f MiB, checkpoint %.1f KiB\n",
+        $seconds, memory_get_peak_usage(true) / 1048576, $snapshotBytes / 1024);
 });
 
 $test('pattern analysis reports descriptive counts, transitions and streaks', static function () use ($parser): void {
@@ -567,8 +779,8 @@ $test('StrategyLab evaluates each hypothesis/mode independently with direct, G1,
     $rounds = $parser->parseRecords($events);
     $lab = new StrategyLab();
     $results = $lab->evaluate($rounds, 30, 25, 7);
-    assertSameValue(20, count($results), 'Ten hypotheses should each receive separate risk and double evaluations.');
-    assertSameValue(10, count(array_unique(array_column($results, 'strategy_id'))), 'Hypothesis metrics must not be pooled.');
+    assertSameValue(22, count($results), 'Eleven hypotheses should each receive separate risk and double evaluations.');
+    assertSameValue(11, count(array_unique(array_column($results, 'strategy_id'))), 'Hypothesis metrics must not be pooled.');
     foreach ($results as $result) {
         assertSameValue('virtual_only', $result['mode'], 'Every evaluation must be clearly virtual.');
         assertSameValue(15, $result['out_of_sample_rounds'], 'Only the chronological tail after training belongs to OOS.');
@@ -582,7 +794,9 @@ $test('StrategyLab evaluates each hypothesis/mode independently with direct, G1,
     assertSameValue('virtual_only', $research['mode'], 'Combined engine must identify private virtual research.');
     assertSameValue(45, $research['historical_analysis']['sample_size'], 'Combined engine must include descriptive ColumnEngine analysis.');
     assertSameValue('research_projection', $research['next_round_projection']['mode'], 'Research engine must label its projection.');
-    assertSameValue(10, count($research['next_round_projection']['strategies']), 'Each registered hypothesis must receive an independently computed projection.');
+    assertSameValue(11, count($research['next_round_projection']['strategies']), 'Each registered hypothesis must receive an independently computed projection.');
+    assertSameValue('experimental', $research['next_round_projection']['classification'], 'Research projections must be explicitly experimental.');
+    assertSameValue(false, $research['next_round_projection']['operational_decision'], 'Retrospective research previews are not prospective operational entries.');
     foreach ($research['next_round_projection']['strategies'] as $projection) {
         assertSameValue(2, count($projection['probability_estimates']), 'Research projections must expose separately typed mode estimates.');
         if ($projection['ranked_columns'] !== null) {
@@ -988,15 +1202,15 @@ $test('ColumnResearchService loads Supabase history and persists separate strate
         ];
     }
     $roundTransport = new QueueTransport([new HttpResponse(200, json_encode($rows, JSON_THROW_ON_ERROR))]);
-    $simulationResponses = array_fill(0, 20, new HttpResponse(201, ''));
+    $simulationResponses = array_fill(0, 22, new HttpResponse(201, ''));
     $simulationTransport = new QueueTransport($simulationResponses);
     $service = new ColumnResearchService(
         new SupabaseRoundRepository(new RetryingHttpClient($roundTransport, 1, 0), 'https://project.supabase.co', 'sb_secret_test_key'),
         new SupabaseSimulationRepository(new RetryingHttpClient($simulationTransport, 1, 0), 'https://project.supabase.co', 'sb_secret_test_key')
     );
     $evaluations = $service->evaluateStrategies('configured-table', 30, 100, 5, 12);
-    assertSameValue(20, count($evaluations), 'Each hypothesis/mode pair must be returned independently.');
-    assertSameValue(20, count($simulationTransport->calls), 'Every separate evaluation must be persisted.');
+    assertSameValue(22, count($evaluations), 'Each hypothesis/mode pair must be returned independently.');
+    assertSameValue(22, count($simulationTransport->calls), 'Every separate evaluation must be persisted.');
     $first = json_decode((string) $simulationTransport->calls[0]['body'], true, 512, JSON_THROW_ON_ERROR)[0];
     assertSameValue('virtual_only', $first['mode'], 'Persisted run must be virtual-only.');
     assertSameValue('strategy_lab_walk_forward', $first['metrics']['evaluation_type'], 'Persisted metrics must identify walk-forward research.');

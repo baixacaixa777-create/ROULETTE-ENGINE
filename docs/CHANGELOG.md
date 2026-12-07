@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased — CORVO IA V3 Adaptive Engine
+
+- Ranking heurístico independente por hipótese/modo, com janela de 50 rodadas, comparação histórica e recente, ROI direto/G1, drawdown e intervalos. O filtro OOS continua separado e não certifica vantagem sob reavaliações sucessivas.
+- Nova hipótese `frequencia_minima_gatilho`: ocorrência da única coluna menos frequente na janela completa aciona exclusão dessa coluna; empate é inconclusivo e zero é separado. O pós-zero continua independente.
+- Ciclos virtuais contam diretamente cada modo, sem sobreposição e sem cooldown após G1. Persistência prévia das decisões e confirmação temporal evitam pontuar projeções retroativas ou G1 já liquidado.
+- Publicações de projeção são identificadas como experimentais; startup, identidade CORVO e infraestrutura existentes são mantidos. Cadência de até dois resultados é um objetivo operacional condicionado à saúde da fonte, da persistência e da entrega, não uma garantia estatística ou de disponibilidade.
+- Alteração exclusivamente local; nenhuma migration, variável, secret, deploy ou publicação real foi executada.
+
 ## Ciclo operacional CORVO
 
 - Substitui o cartão genérico de pesquisa do worker por resultado observado, projeção operacional com rodada-base, WIN DIRETO, WIN G1, RED e relatório acumulado.
