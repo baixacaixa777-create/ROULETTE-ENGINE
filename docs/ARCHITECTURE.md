@@ -75,6 +75,7 @@ A classificação por coluna é um atributo descritivo do resultado. As projeç�
 ## Telegram e dashboard
 
 - `TELEGRAM_REPORTS_ENABLED=false` por padrão. `TelegramFormatter` gera HTML com escape de conteúdo e identidade CORVO, publicando exclusivamente seleções e resultados do MODO DUPLO. As mensagens usam o rodapé definido pelo responsável; OOS, IC95, ROI e identificadores de estratégias ficam no dashboard protegido. `TELEGRAM_STATISTICS_URL`/`TELEGRAM_METHODOLOGY_URL` (HTTPS) configuram botões inline. `SupabaseDeliveryLedger` grava uma chave idempotente determinística em `simulation_runs`, tabela existente da migration 003; eventos `delivery_claim` são excluídos dos resumos de desempenho.
+- As mensagens do worker incluem um botão inline `🪶 JOGUE AQUI 🎰` com o link público de afiliado fornecido pelo responsável; os botões opcionais de estatísticas e metodologia permanecem em uma linha separada. Nenhuma variável ou credencial adicional é necessária.
 - `GET /admin` exige Bearer token de ao menos 32 caracteres via `ADMIN_DASHBOARD_TOKEN`; sem configuração/autorização responde 401. Exibe configuração e tenta ler checkpoint do banco, sem expor credenciais.
 - A cada acesso autenticado, o dashboard consulta a mesma URL de resultados configurada, valida frescor da API e do checkpoint Supabase, e mostra análise da janela, métricas e projeções se ambas as fontes estão frescas.
 - `POST /admin/research` exige o mesmo Bearer e roda a avaliação walk-forward sob demanda, persistindo uma trilha por hipótese/modo antes de responder. Não altera `/health`/`/status`.

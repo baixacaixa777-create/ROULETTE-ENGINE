@@ -258,14 +258,33 @@ $test('Telegram formatter emits escaped HTML, identity, and configurable inline 
     $html = $formatter->patternIdentified('<script>', 'A & B', 40);
     assertTrue(str_contains($html, '<b>🪶 CORVO DA ROLETA | FREE</b>'), 'Professional message should use CORVO identity.');
     assertTrue(str_contains($html, '&lt;script&gt;') && str_contains($html, 'A &amp; B'), 'Dynamic text must be escaped for Telegram HTML.');
-    assertSameValue(2, count($formatter->inlineKeyboard()['inline_keyboard'][0]), 'Configured links should appear as inline buttons.');
+    $keyboard = $formatter->inlineKeyboard();
+    assertSameValue('🪶 JOGUE AQUI 🎰', $keyboard['inline_keyboard'][0][0]['text'], 'The play button uses the CORVO identity.');
+    assertSameValue(
+        'https://www.tanobolso.vip/?inviteCode=C555694A7494&modal=register',
+        $keyboard['inline_keyboard'][0][0]['url'],
+        'The play button must preserve the exact affiliate URL.'
+    );
+    assertSameValue(2, count($keyboard['inline_keyboard'][1]), 'Configured statistics and methodology links remain in a separate row.');
 
     $transport = new QueueTransport([new HttpResponse(200, '{"ok":true}')]);
     $service = new TelegramService(new RetryingHttpClient($transport, 1, 0), 'test-token', 'test-chat');
     $service->publishHtml($html, $formatter->inlineKeyboard());
     $payload = json_decode((string) $transport->calls[0]['body'], true, 512, JSON_THROW_ON_ERROR);
     assertSameValue('HTML', $payload['parse_mode'], 'Telegram request must request HTML parsing.');
-    assertSameValue(2, count($payload['reply_markup']['inline_keyboard'][0]), 'Telegram request must include inline URL buttons.');
+    assertSameValue($keyboard, $payload['reply_markup'], 'Telegram request must include the full inline keyboard without changing the URL.');
+});
+
+$test('Telegram play button is available without optional links', static function (): void {
+    $keyboard = (new TelegramFormatter())->inlineKeyboard();
+    assertSameValue(1, count($keyboard['inline_keyboard']), 'The play button remains available on its own when optional URLs are unset.');
+    assertSameValue(1, count($keyboard['inline_keyboard'][0]), 'The play button has its own full-width row.');
+    assertSameValue('🪶 JOGUE AQUI 🎰', $keyboard['inline_keyboard'][0][0]['text'], 'The public button has the requested text.');
+    assertSameValue(
+        'https://www.tanobolso.vip/?inviteCode=C555694A7494&modal=register',
+        $keyboard['inline_keyboard'][0][0]['url'],
+        'The affiliate parameters must remain intact.'
+    );
 });
 
 $test('Telegram notification gate suppresses duplicates and cooldown bursts', static function (): void {

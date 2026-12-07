@@ -8,6 +8,7 @@ final class TelegramFormatter
 {
     private const SIMULATION_FOOTER = 'Nada passa despercebido. 18+ | Jogue com responsabilidade.';
     private const OBSERVATION_FOOTER = 'Nada passa despercebido. 18+ | Jogue com responsabilidade.';
+    private const PLAY_URL = 'https://www.tanobolso.vip/?inviteCode=C555694A7494&modal=register';
 
     public function __construct(
         private readonly string $statisticsUrl = '',
@@ -219,9 +220,10 @@ final class TelegramFormatter
         );
     }
 
-    /** Telegram inline keyboard payload; empty URLs produce no empty buttons. */
+    /** Telegram inline keyboard; the public play link has its own row. */
     public function inlineKeyboard(): array
     {
+        $rows = [[['text' => '🪶 JOGUE AQUI 🎰', 'url' => self::PLAY_URL]]];
         $buttons = [];
         if ($this->statisticsUrl !== '') {
             $buttons[] = ['text' => '📈 Estatísticas', 'url' => $this->statisticsUrl];
@@ -229,7 +231,10 @@ final class TelegramFormatter
         if ($this->methodologyUrl !== '') {
             $buttons[] = ['text' => '📚 Metodologia', 'url' => $this->methodologyUrl];
         }
-        return $buttons === [] ? [] : ['inline_keyboard' => [array_values($buttons)]];
+        if ($buttons !== []) {
+            $rows[] = array_values($buttons);
+        }
+        return ['inline_keyboard' => $rows];
     }
 
     private function projectionCard(?int $triggerNumber, array $doubleColumns): string
