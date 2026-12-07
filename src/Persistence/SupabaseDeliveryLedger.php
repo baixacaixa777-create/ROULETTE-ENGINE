@@ -43,6 +43,7 @@ final class SupabaseDeliveryLedger
                 'cycle_g1',
                 'cycle_red',
                 'cycle_report',
+                'analysis_wait',
             ], true)) {
             throw new \InvalidArgumentException('Supabase delivery claim is invalid.');
         }

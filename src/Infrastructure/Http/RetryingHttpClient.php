@@ -22,7 +22,9 @@ final class RetryingHttpClient
 
         $this->sleeper = $sleeper !== null
             ? Closure::fromCallable($sleeper)
-            : static fn (int $milliseconds): int => usleep($milliseconds * 1000);
+            : static function (int $milliseconds): void {
+                usleep($milliseconds * 1000);
+            };
     }
 
     /** @param array<string, string> $headers */

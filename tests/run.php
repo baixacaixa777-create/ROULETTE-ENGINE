@@ -418,6 +418,8 @@ $test('operational Telegram templates use the requested CORVO messages', static 
     assertTrue(str_contains($formatter->corvoDirectWin(5, 2, 4), 'WIN DIRETO'), 'Direct-win template is available.');
     assertTrue(str_contains($formatter->corvoG1Win(5, 2, 4), 'WIN G1'), 'G1 template is available.');
     assertTrue(str_contains($formatter->corvoG1Win(5, 2, 4), 'Aguardar 2 rodadas'), 'G1 win template explains the two-round cooldown.');
+    assertTrue(str_contains($formatter->corvoAnalyzing(), 'O CORVO ESTÁ ANALISANDO'), 'Analysis-wait message keeps the CORVO identity.');
+    assertTrue(str_contains($formatter->corvoAnalyzing(), 'Nenhuma estratégia passou os critérios estatísticos'), 'Analysis-wait message explains why no projection was sent.');
     assertTrue(str_contains($formatter->corvoRed(), 'Encerrando ciclo'), 'RED template is available.');
     assertTrue(str_contains($formatter->corvoCycleReport(['wins_direct' => 2, 'wins_g1' => 1, 'losses' => 1]), 'Assertividade: 75,00%'), 'Cycle report computes cumulative accuracy.');
     assertTrue(str_contains($formatter->apiUnavailable('roleta', 'stale_source_snapshot'), 'atualizar a fonte: roleta'), 'Source outage copy uses a direct, grammatical source label.');
@@ -747,6 +749,20 @@ $test('transport timeout is retried and then returns only the real response', st
     assertSameValue([250], $delays, 'A transport failure should use the configured backoff.');
 });
 
+$test('default retry sleeper accepts PHP usleep void return', static function (): void {
+    $transport = new QueueTransport([
+        new HttpTransportException('test timeout'),
+        new HttpResponse(200, '[]'),
+    ]);
+    $client = new RetryingHttpClient($transport, 2, 0);
+
+    assertSameValue(
+        200,
+        $client->request('GET', 'https://source.example')->statusCode,
+        'Default backoff must retry without a return-type error.'
+    );
+});
+
 $test('source response from another table is not accepted', static function () use ($parser): void {
     $rounds = $parser->parseRecords([
         fixtureEvent('fixture-other-table', 19, 'Red', 'Odd', '2026-01-01T00:00:00Z', '2026-01-01T00:00:50Z', 'other-table'),
@@ -932,6 +948,9 @@ $test('Supabase delivery ledger claims once and keeps the event key durable', st
             ['simulation_id' => hash('sha256', 'deployment-ready:abcdef0')],
         ], JSON_THROW_ON_ERROR)),
         new HttpResponse(201, '[]'),
+        new HttpResponse(201, json_encode([
+            ['simulation_id' => hash('sha256', 'cycle:analysis-wait:round-42')],
+        ], JSON_THROW_ON_ERROR)),
     ]);
     $ledger = new SupabaseDeliveryLedger(
         new RetryingHttpClient($transport, 1, 0),
@@ -941,6 +960,7 @@ $test('Supabase delivery ledger claims once and keeps the event key durable', st
     );
     assertSameValue(true, $ledger->claim('deployment-ready:abcdef0', 'deployment_ready', ['deployment_id' => 'abcdef0']), 'First insert should acquire the announcement claim.');
     assertSameValue(false, $ledger->claim('deployment-ready:abcdef0', 'deployment_ready', ['deployment_id' => 'abcdef0']), 'Conflict-ignore response should suppress restart duplicates.');
+    assertSameValue(true, $ledger->claim('cycle:analysis-wait:round-42', 'analysis_wait'), 'Per-round analysis status can be deduplicated durably.');
     assertTrue(str_contains($transport->calls[0]['url'], '/rest/v1/simulation_runs?'), 'Durable claim must use the existing Supabase audit table.');
     assertTrue(str_contains($transport->calls[0]['headers']['Prefer'], 'resolution=ignore-duplicates'), 'Claim insertion must be idempotent.');
     $insertPayload = json_decode((string) $transport->calls[0]['body'], true, 32, JSON_THROW_ON_ERROR);

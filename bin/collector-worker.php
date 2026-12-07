@@ -361,6 +361,14 @@ while ($running) {
                 $transition = $operationalCycle->advance($cycleState, $newRound, $ranked, $gapDetected);
                 $cycleState = $transition['state'];
                 $cycleStateRepository->append($newRound->roundId, $cycleState, $newRound->settledAt);
+                $isLatestNewRound = $newRound->roundId === $report->newRounds[array_key_last($report->newRounds)]->roundId;
+                if ($isLatestNewRound && $validatedSelection === null && $cycleState['pending'] === null) {
+                    $publishCycleMessage(
+                        'analysis-wait:' . $newRound->roundId,
+                        'analysis_wait',
+                        $telegramFormatter->corvoAnalyzing()
+                    );
+                }
                 foreach ($transition['events'] as $event) {
                     if (in_array($event['type'], ['direct', 'g1', 'red', 'g1_pending'], true)) {
                         $latestOutcomeEvent = $event;
