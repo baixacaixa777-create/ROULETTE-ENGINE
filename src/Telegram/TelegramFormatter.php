@@ -203,13 +203,14 @@ final class TelegramFormatter
         );
     }
 
-    public function corvoAnalyzing(): string
+    public function corvoAnalyzing(int $number): string
     {
         return $this->frame(
             '🔎 <b>O CORVO ESTÁ ANALISANDO</b>',
             '🧠 Possíveis entradas em avaliação.' . "\n" .
             '📊 Nenhuma estratégia passou os critérios estatísticos nesta rodada.' . "\n" .
-            '⏳ A análise será atualizada quando chegar um novo resultado válido.',
+            '⏳ Atualização no próximo resultado válido.' . "\n" .
+            'ÚLTIMO NÚMERO: <b>' . $number . '</b>',
             'Projeção suspensa até uma estratégia cumprir a validação.'
         );
     }

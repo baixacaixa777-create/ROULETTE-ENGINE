@@ -406,6 +406,7 @@ $test('automatic selector validates OOS signals from 200 held-out trials', stati
     assertTrue($selection['oos_rounds'] >= 200, 'Qualified selection must include the minimum OOS sample.');
     assertTrue($selection['adjusted_lower_bounds']['modo_risco'] > 1 / 3, 'Risk mode lower bound must clear its break-even rate.');
     assertTrue($selection['adjusted_lower_bounds']['modo_duplo'] > 2 / 3, 'Double mode lower bound must clear its break-even rate.');
+    assertSameValue(1.0, $selection['signal_rate'], 'Among validated strategies, prefer the one with the highest recent signal coverage.');
 });
 
 $test('operational Telegram templates use the requested CORVO messages', static function (): void {
@@ -418,8 +419,9 @@ $test('operational Telegram templates use the requested CORVO messages', static 
     assertTrue(str_contains($formatter->corvoDirectWin(5, 2, 4), 'WIN DIRETO'), 'Direct-win template is available.');
     assertTrue(str_contains($formatter->corvoG1Win(5, 2, 4), 'WIN G1'), 'G1 template is available.');
     assertTrue(str_contains($formatter->corvoG1Win(5, 2, 4), 'Aguardar 2 rodadas'), 'G1 win template explains the two-round cooldown.');
-    assertTrue(str_contains($formatter->corvoAnalyzing(), 'O CORVO ESTÁ ANALISANDO'), 'Analysis-wait message keeps the CORVO identity.');
-    assertTrue(str_contains($formatter->corvoAnalyzing(), 'Nenhuma estratégia passou os critérios estatísticos'), 'Analysis-wait message explains why no projection was sent.');
+    assertTrue(str_contains($formatter->corvoAnalyzing(31), 'O CORVO ESTÁ ANALISANDO'), 'Analysis-wait message keeps the CORVO identity.');
+    assertTrue(str_contains($formatter->corvoAnalyzing(31), 'Nenhuma estratégia passou os critérios estatísticos'), 'Analysis-wait message explains why no projection was sent.');
+    assertTrue(str_contains($formatter->corvoAnalyzing(31), 'ÚLTIMO NÚMERO: <b>31</b>'), 'Analysis-wait message includes the latest observed number.');
     assertTrue(str_contains($formatter->corvoRed(), 'Encerrando ciclo'), 'RED template is available.');
     assertTrue(str_contains($formatter->corvoCycleReport(['wins_direct' => 2, 'wins_g1' => 1, 'losses' => 1]), 'Assertividade: 75,00%'), 'Cycle report computes cumulative accuracy.');
     assertTrue(str_contains($formatter->apiUnavailable('roleta', 'stale_source_snapshot'), 'atualizar a fonte: roleta'), 'Source outage copy uses a direct, grammatical source label.');

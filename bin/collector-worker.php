@@ -366,7 +366,7 @@ while ($running) {
                     $publishCycleMessage(
                         'analysis-wait:' . $newRound->roundId,
                         'analysis_wait',
-                        $telegramFormatter->corvoAnalyzing()
+                        $telegramFormatter->corvoAnalyzing($newRound->number)
                     );
                 }
                 foreach ($transition['events'] as $event) {

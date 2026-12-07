@@ -105,7 +105,7 @@ final class StrategyLab
      * walk-forward lower confidence bound above their break-even hit rate.
      *
      * @param list<Round> $chronologicalRounds
-     * @return array{strategy_id:string,ranked_columns:list<int>,oos_rounds:int,adjusted_lower_bounds:array{modo_risco:float,modo_duplo:float}}|null
+     * @return array{strategy_id:string,ranked_columns:list<int>,oos_rounds:int,signal_rate:float,signal_trials:int,adjusted_lower_bounds:array{modo_risco:float,modo_duplo:float}}|null
      */
     public function validatedNextSelection(array $chronologicalRounds, int $minimumOosTrials = 200): ?array
     {
@@ -148,6 +148,7 @@ final class StrategyLab
         }
 
         $selections = $this->nextSelections($window);
+        $recentWindow = array_slice($window, -$this->analysisWindowSize);
         $best = null;
         foreach ($eligible as $strategyId => $modes) {
             if (!isset($modes['modo_risco'], $modes['modo_duplo'])) {
@@ -158,12 +159,30 @@ final class StrategyLab
                 continue;
             }
             $score = min($modes['modo_risco']['lower'] - (1 / 3), $modes['modo_duplo']['lower'] - (2 / 3));
-            if ($best === null || $score > $best['score']) {
+            $signalCount = 0;
+            $signalTrials = 0;
+            $hypothesis = $this->hypotheses()[$strategyId]['select'];
+            $recentStart = count($window) - count($recentWindow);
+            for ($index = $recentStart; $index < count($window); $index++) {
+                $prior = array_slice(
+                    $window,
+                    max(0, $index - $this->analysisWindowSize),
+                    min($index, $this->analysisWindowSize)
+                );
+                $signalTrials++;
+                $signalCount += $hypothesis($prior) === null ? 0 : 1;
+            }
+            $signalRate = $signalTrials === 0 ? 0.0 : (float) $signalCount / $signalTrials;
+            if ($best === null
+                || $signalRate > $best['signal_rate']
+                || ($signalRate === $best['signal_rate'] && $score > $best['score'])) {
                 $best = [
                     'score' => $score,
                     'strategy_id' => $strategyId,
                     'ranked_columns' => $ranked,
                     'oos_rounds' => min($modes['modo_risco']['trials'], $modes['modo_duplo']['trials']),
+                    'signal_rate' => $signalRate,
+                    'signal_trials' => $signalTrials,
                     'adjusted_lower_bounds' => [
                         'modo_risco' => $modes['modo_risco']['lower'],
                         'modo_duplo' => $modes['modo_duplo']['lower'],
