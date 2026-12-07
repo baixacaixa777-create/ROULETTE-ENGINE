@@ -64,20 +64,46 @@ final class TelegramService
             || substr($contents, 0, 4) !== 'RIFF' || substr($contents, 8, 4) !== 'WEBP') {
             throw new \RuntimeException('Telegram sticker is not a valid WebP file.');
         }
+        return self::messageId($this->upload('sendSticker', 'sticker', 'sticker.webp', 'image/webp', $contents));
+    }
+
+    /** Publishes only a local PNG photo, without a caption or inline buttons. */
+    public function publishPhoto(string $path): ?int
+    {
+        $size = @filesize($path);
+        if (!is_int($size) || $size < 24 || $size > 10 * 1024 * 1024) {
+            throw new \RuntimeException('Telegram photo is missing or has an invalid size.');
+        }
+        $contents = @file_get_contents($path);
+        if (!is_string($contents) || strlen($contents) !== $size) {
+            throw new \RuntimeException('Telegram photo could not be read.');
+        }
+        $image = @getimagesizefromstring($contents);
+        if (!is_array($image) || ($image[2] ?? null) !== IMAGETYPE_PNG
+            || ($image[0] ?? 0) < 1 || ($image[1] ?? 0) < 1
+            || $image[0] + $image[1] > 10_000
+            || max($image[0], $image[1]) > 20 * min($image[0], $image[1])) {
+            throw new \RuntimeException('Telegram photo is not a valid PNG image.');
+        }
+        return self::messageId($this->upload('sendPhoto', 'photo', 'source-unavailable.png', 'image/png', $contents));
+    }
+
+    private function upload(string $method, string $field, string $filename, string $contentType, string $contents): array
+    {
         $boundary = 'corvo-' . bin2hex(random_bytes(16));
         $body = '--' . $boundary . "\r\n"
             . "Content-Disposition: form-data; name=\"chat_id\"\r\n\r\n"
             . $this->chatId . "\r\n"
             . '--' . $boundary . "\r\n"
-            . "Content-Disposition: form-data; name=\"sticker\"; filename=\"sticker.webp\"\r\n"
-            . "Content-Type: image/webp\r\n\r\n"
+            . 'Content-Disposition: form-data; name="' . $field . '"; filename="' . $filename . '"' . "\r\n"
+            . 'Content-Type: ' . $contentType . "\r\n\r\n"
             . $contents . "\r\n"
             . '--' . $boundary . "--\r\n";
-        $response = $this->http->request('POST', $this->url('sendSticker'), [
+        $response = $this->http->request('POST', $this->url($method), [
             'Accept' => 'application/json',
             'Content-Type' => 'multipart/form-data; boundary=' . $boundary,
         ], $body);
-        return self::messageId(self::decodeResponse($response->body));
+        return self::decodeResponse($response->body);
     }
 
     public function react(int $messageId, string $emoji): void

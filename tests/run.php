@@ -300,6 +300,105 @@ $test('Telegram sticker assets are static 512px WebP files below the upload limi
     }
 });
 
+$test('Telegram source outage asset is the packaged 512px PNG', static function (): void {
+    $path = dirname(__DIR__) . '/assets/telegram/notices/source-unavailable.png';
+    assertTrue(is_file($path), 'Source outage image must be available in the packaged assets.');
+    assertTrue(filesize($path) <= 10 * 1024 * 1024, 'Source outage photo must fit the Telegram upload limit.');
+    $image = getimagesize($path);
+    assertTrue(is_array($image), 'Source outage image must be readable.');
+    assertSameValue([512, 512, IMAGETYPE_PNG], [$image[0], $image[1], $image[2]], 'Source outage image retains its original format and dimensions.');
+});
+
+$test('Telegram source outage sends only the photo and a lightning reaction', static function (): void {
+    $transport = new QueueTransport([
+        new HttpResponse(200, '{"ok":true,"result":{"message_id":91}}'),
+        new HttpResponse(200, '{"ok":true,"result":true}'),
+    ]);
+    $publisher = new TelegramEventPublisher(
+        new TelegramService(new RetryingHttpClient($transport, 1, 0), 'test-token', 'test-chat'),
+        dirname(__DIR__) . '/assets/telegram/stickers'
+    );
+    $photo = dirname(__DIR__) . '/assets/telegram/notices/source-unavailable.png';
+    $publisher->publishSourceUnavailable($photo);
+    assertSameValue(2, count($transport->calls), 'Exactly one photo and one reaction are attempted.');
+    assertTrue(str_ends_with($transport->calls[0]['url'], '/sendPhoto'), 'The alert is a photo, not a text or sticker.');
+    assertTrue(str_starts_with($transport->calls[0]['headers']['Content-Type'], 'multipart/form-data; boundary='), 'Photo uses multipart upload.');
+    $body = $transport->calls[0]['body'];
+    assertTrue(str_contains($body, 'name="photo"; filename="source-unavailable.png"'), 'Photo uses the Telegram photo field.');
+    assertTrue(str_contains($body, "Content-Type: image/png\r\n"), 'Photo uses the PNG content type.');
+    assertTrue(str_contains($body, file_get_contents($photo)), 'The exact packaged image is uploaded.');
+    assertSameValue(0, preg_match('/\r\nContent-Disposition: form-data; name="(?:caption|text|reply_markup)"/', $body), 'The photo has no caption, text, or button.');
+    assertTrue(str_ends_with($transport->calls[1]['url'], '/setMessageReaction'), 'Photo receives a reaction, not a second message.');
+    $reaction = json_decode($transport->calls[1]['body'], true, 32, JSON_THROW_ON_ERROR);
+    assertSameValue(91, $reaction['message_id'], 'Reaction targets the sent photo.');
+    assertSameValue([['type' => 'emoji', 'emoji' => '⚡']], $reaction['reaction'], 'Reaction uses the Telegram-supported alert emoji.');
+});
+
+$test('Telegram source outage does not fall back to text if the photo or reaction fails', static function (): void {
+    $photo = dirname(__DIR__) . '/assets/telegram/notices/source-unavailable.png';
+    $failures = [];
+    $transport = new QueueTransport([
+        new HttpResponse(200, '{"ok":true,"result":{"message_id":92}}'),
+        new HttpResponse(400, '{"ok":false}'),
+    ]);
+    $publisher = new TelegramEventPublisher(
+        new TelegramService(new RetryingHttpClient($transport, 1, 0), 'test-token', 'test-chat'),
+        dirname(__DIR__) . '/assets/telegram/stickers',
+        static function (string $stage, Throwable $exception) use (&$failures): void { $failures[] = $stage; }
+    );
+    $publisher->publishSourceUnavailable($photo);
+    assertSameValue(['reaction'], $failures, 'Reaction errors are reported without replacing the photo.');
+    assertSameValue(2, count($transport->calls), 'Reaction failure sends no additional message.');
+
+    $transport = new QueueTransport([new HttpResponse(400, '{"ok":false}')]);
+    $publisher = new TelegramEventPublisher(
+        new TelegramService(new RetryingHttpClient($transport, 1, 0), 'test-token', 'test-chat'),
+        dirname(__DIR__) . '/assets/telegram/stickers'
+    );
+    assertThrows(HttpException::class, static fn () => $publisher->publishSourceUnavailable($photo), 'Photo failure must be reported to the worker.');
+    assertSameValue(1, count($transport->calls), 'Photo failure does not send a text fallback.');
+
+    $transport = new QueueTransport([]);
+    $service = new TelegramService(new RetryingHttpClient($transport, 1, 0), 'test-token', 'test-chat');
+    assertThrows(RuntimeException::class, static fn () => $service->publishPhoto(dirname(__DIR__) . '/nonexistent-photo.png'), 'A missing photo is rejected without a request.');
+    assertThrows(RuntimeException::class, static fn () => $service->publishPhoto(dirname(__DIR__) . '/assets/telegram/stickers/red.webp'), 'An unexpected image format is rejected.');
+    assertSameValue([], $transport->calls, 'Invalid photos do not send a Telegram message.');
+});
+
+$test('Telegram source outage skips reactions on unusable IDs and shares message pacing', static function (): void {
+    $now = 5_000_000_000;
+    $delays = [];
+    $transport = new QueueTransport([
+        new HttpResponse(200, '{"ok":true,"result":{"message_id":93}}'),
+        new HttpResponse(200, '{"ok":true,"result":true}'),
+        new HttpResponse(200, '{"ok":true,"result":{"message_id":0}}'),
+    ]);
+    $publisher = new TelegramEventPublisher(
+        new TelegramService(new RetryingHttpClient($transport, 1, 0), 'test-token', 'test-chat'),
+        dirname(__DIR__) . '/assets/telegram/stickers',
+        null,
+        static function () use (&$now): int { return $now; },
+        static function (int $microseconds) use (&$now, &$delays): void {
+            $delays[] = $microseconds;
+            $now += $microseconds * 1_000;
+        }
+    );
+    $publisher->publish('g1', '<b>Fixture</b>', []);
+    $publisher->publishSourceUnavailable(dirname(__DIR__) . '/assets/telegram/notices/source-unavailable.png');
+    assertSameValue([1_000_000], $delays, 'The outage photo shares the event publisher pacing.');
+    assertSameValue(3, count($transport->calls), 'A zero photo ID cannot be reacted to.');
+    assertTrue(str_ends_with($transport->calls[2]['url'], '/sendPhoto'), 'The only outage message is the photo.');
+});
+
+$test('Worker sends both existing unavailable notices through the photo publisher', static function (): void {
+    $worker = file_get_contents(dirname(__DIR__) . '/bin/collector-worker.php');
+    assertTrue(is_string($worker), 'Worker source must be readable.');
+    assertTrue(str_contains($worker, '->publishSourceUnavailable('), 'Unavailable notices use the photo publisher.');
+    assertTrue(!str_contains($worker, '->apiUnavailable('), 'Worker must not format the old text notification.');
+    assertTrue(str_contains($worker, "'source-stale:'") && str_contains($worker, "'collector-error:'"), 'Both existing notice sources remain wired.');
+    assertTrue(str_contains($worker, "'notice:'") && str_contains($worker, "'api_unavailable'"), 'Existing durable claims remain in place.');
+});
+
 $test('Telegram operational stickers precede text and both receive the selected reaction', static function (): void {
     $directory = dirname(__DIR__) . '/assets/telegram/stickers';
     $cases = [

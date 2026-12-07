@@ -99,6 +99,22 @@ final class TelegramEventPublisher
         }
     }
 
+    /** Sends an outage notice as a single photo and a best-effort reaction. */
+    public function publishSourceUnavailable(string $photoPath): void
+    {
+        $this->waitForMessageSlot();
+        $this->recordMessageAttempt();
+        $messageId = $this->telegram->publishPhoto($photoPath);
+        if ($messageId === null) {
+            return;
+        }
+        try {
+            $this->telegram->react($messageId, '⚡');
+        } catch (Throwable $exception) {
+            $this->report('reaction', $exception);
+        }
+    }
+
     /** Telegram recommends no more than one message per second in one chat. */
     private function waitForMessageSlot(): void
     {

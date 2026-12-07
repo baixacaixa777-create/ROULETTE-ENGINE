@@ -173,23 +173,19 @@ $telegramErrorContext = static function (Throwable $exception): array {
     return $context;
 };
 
-$publishUnavailableNotice = static function (string $eventKey, string $sourceName, string $reference) use (
-    &$telegram,
-    &$telegramFormatter,
+$publishUnavailableNotice = static function (string $eventKey, string $sourceName) use (
+    &$telegramEventPublisher,
     $deliveryLedger,
-    $telegramGate,
-    $telegramMinimumInterval,
     $telegramErrorContext
 ): void {
-    if ($telegram === null || $telegramFormatter === null) {
+    if ($telegramEventPublisher === null) {
         return;
     }
     try {
         $claimKey = 'notice:' . $eventKey;
         if ($deliveryLedger->claim($claimKey, 'api_unavailable', ['source' => $sourceName])) {
-            $telegram->publishHtml(
-                $telegramFormatter->apiUnavailable($sourceName, $reference),
-                $telegramFormatter->inlineKeyboard()
+            $telegramEventPublisher->publishSourceUnavailable(
+                dirname(__DIR__) . '/assets/telegram/notices/source-unavailable.png'
             );
         }
     } catch (Throwable $telegramException) {
@@ -293,8 +289,7 @@ while ($running) {
             $bucket = intdiv(time(), 900);
             $publishUnavailableNotice(
                 'source-stale:' . $config->tableId . ':' . $bucket,
-                'roleta',
-                'stale_source_snapshot'
+                'roleta'
             );
         }
 
@@ -441,10 +436,7 @@ while ($running) {
         $failureFingerprint = hash('sha256', get_class($exception) . '|' . ($context['http_status'] ?? ''));
         $publishUnavailableNotice(
             'collector-error:' . $config->tableId . ':' . $failureFingerprint . ':' . intdiv(time(), 900),
-            'roleta',
-            $exception instanceof TypeError
-                ? 'TypeError:' . basename($exception->getFile()) . ':' . $exception->getLine()
-                : get_class($exception)
+            'roleta'
         );
     }
 

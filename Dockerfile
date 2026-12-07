@@ -11,7 +11,7 @@ COPY composer.json ./
 COPY src ./src
 COPY public ./public
 COPY bin ./bin
-COPY assets/telegram/stickers ./assets/telegram/stickers
+COPY assets/telegram ./assets/telegram
 COPY supabase/migrations ./supabase/migrations
 COPY docker/supervisord.conf /etc/supervisord.conf
 
