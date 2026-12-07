@@ -119,8 +119,33 @@ final class AdminDashboardController
         }
 
         $strategyEvaluations = [];
+        $adaptiveSnapshot = null;
         foreach ($performance['runs'] ?? [] as $run) {
             $metrics = $run['metrics'] ?? [];
+            if ($adaptiveSnapshot === null
+                && ($run['table_id'] ?? null) === $this->tableId
+                && ($metrics['evaluation_type'] ?? null) === 'corvo_operational_cycle'
+                && is_array($metrics['state']['last_analysis'] ?? null)) {
+                $state = $metrics['state'];
+                $latestAnalysis = $state['last_analysis'];
+                $adaptiveSnapshot = [
+                    'classification' => 'experimental',
+                    'snapshot_created_at' => $run['created_at'] ?? null,
+                    'based_on_round_id' => $latestAnalysis['based_on_round_id'] ?? null,
+                    'analysis_window' => $latestAnalysis['analysis_window'] ?? null,
+                    'history_rounds' => $latestAnalysis['history_rounds'] ?? null,
+                    'modo_duplo' => [
+                        'selection' => $latestAnalysis['modes']['modo_duplo'] ?? null,
+                        'ranking' => $latestAnalysis['rankings']['modo_duplo'] ?? [],
+                        'operational_totals' => $state['mode_totals']['modo_duplo'] ?? null,
+                    ],
+                    'historical_risk' => [
+                        'research_only' => true,
+                        'ranking' => $latestAnalysis['rankings']['modo_risco'] ?? [],
+                        'operational_totals' => $state['mode_totals']['modo_risco'] ?? null,
+                    ],
+                ];
+            }
             if (($metrics['evaluation_type'] ?? null) !== 'strategy_lab_walk_forward') {
                 continue;
             }
@@ -158,6 +183,7 @@ final class AdminDashboardController
                 'source_fresh' => $sourceStatus['fresh'],
                 'live_analysis_suspended' => !$sourceStatus['fresh'],
                 'next_round_projection' => $nextRoundProjection,
+                'adaptive_engine' => $adaptiveSnapshot,
                 'strategy_lab' => $strategyEvaluations,
             ],
             'telegram' => [

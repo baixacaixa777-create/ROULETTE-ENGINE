@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — Telegram MODO DUPLO
+
+- Publicações e ciclo operacional restritos ao MODO DUPLO: WIN DIRETO, G1 PENDENTE, WIN G1 ou RED com relatório; apenas um contador público de WINs e um de REDs.
+- Histórico e contadores anteriores do MODO RISCO são mantidos separados; pendências antigas desse modo são retiradas do ciclo sem gerar WIN ou RED.
+- OOS, IC95, ROI e identificadores permanecem no dashboard protegido. O rodapé e a mensagem inicial seguem o texto definido pelo responsável; o motor de pesquisa e a janela de 50 rodadas não foram alterados.
+
 ## Unreleased — CORVO IA V3 Adaptive Engine
 
 - Ranking heurístico independente por hipótese/modo, com janela de 50 rodadas, comparação histórica e recente, ROI direto/G1, drawdown e intervalos. O filtro OOS continua separado e não certifica vantagem sob reavaliações sucessivas.

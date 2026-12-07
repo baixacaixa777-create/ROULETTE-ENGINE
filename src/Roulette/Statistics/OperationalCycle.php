@@ -8,7 +8,7 @@ use DateTimeImmutable;
 use RouletteEngine\Roulette\Domain\Round;
 
 /**
- * Pure transitions for one non-overlapping virtual cycle with independent modes.
+ * Pure transitions for one non-overlapping virtual double-column cycle.
  * The repository must confirm the decision before any subsequent result is settled.
  */
 final class OperationalCycle
@@ -28,6 +28,32 @@ final class OperationalCycle
         }
         $events = [];
         $pending = $state['pending'];
+        if (is_array($pending) && is_array($pending['modes'] ?? null)) {
+            $oldRisk = $pending['modes']['modo_risco'] ?? null;
+            $double = $pending['modes']['modo_duplo'] ?? null;
+            if (is_array($oldRisk)) {
+                $events[] = [
+                    'type' => 'risk_cycle_retired',
+                    'round' => $round,
+                    'prior_stage' => $oldRisk['stage'] ?? null,
+                    'based_on_round_id' => $pending['based_on_round_id'] ?? null,
+                ];
+            }
+            if (!is_array($double) || ($double['stage'] ?? null) === 'resolved') {
+                // Historical risk-only work is not settled as a double-mode result.
+                $state['pending'] = null;
+                $pending = null;
+            } else {
+                if (!in_array($double['stage'] ?? null, ['awaiting_direct', 'awaiting_g1'], true)) {
+                    throw new \RuntimeException('Persisted double-mode cycle stage is invalid.');
+                }
+                if (!self::validDoubleColumns($double['columns'] ?? null)) {
+                    throw new \RuntimeException('Persisted double-mode selection is invalid.');
+                }
+                unset($pending['risk_columns'], $pending['modes']['modo_risco']);
+                $state['pending'] = $pending;
+            }
+        }
         if (is_array($pending)) {
             $recordedAt = $pending['recorded_at'] ?? null;
             $verified = false;
@@ -125,7 +151,6 @@ final class OperationalCycle
                 $state['pending'] = [
                     'based_on_round_id' => $round->roundId,
                     'based_on_number' => $round->number,
-                    'risk_columns' => $modes['modo_risco']['columns'] ?? [],
                     'double_columns' => $modes['modo_duplo']['columns'] ?? [],
                     'modes' => $modes,
                     'stage' => 'awaiting_direct',
@@ -195,7 +220,7 @@ final class OperationalCycle
     private static function compactPending(array $pending): array
     {
         $result = array_intersect_key($pending, array_flip([
-            'based_on_round_id', 'based_on_number', 'risk_columns', 'double_columns',
+            'based_on_round_id', 'based_on_number', 'double_columns',
             'stage', 'recorded_at', 'classification',
         ]));
         $result['modes'] = [];
@@ -208,26 +233,31 @@ final class OperationalCycle
     /** @return array<string,array<string,mixed>> */
     private static function selectedModes(array $selection): array
     {
-        $result = [];
-        foreach (['modo_risco' => 1, 'modo_duplo' => 2] as $modeId => $size) {
-            $candidate = isset($selection['modes']) ? ($selection['modes'][$modeId] ?? null) : null;
-            $columns = is_array($candidate) ? ($candidate['columns'] ?? null)
-                : (array_is_list($selection) ? array_slice($selection, 0, $size) : null);
-            if (!is_array($columns) || count($columns) !== $size
-                || count(array_unique($columns)) !== $size
-                || array_filter($columns, static fn (mixed $column): bool => !in_array($column, [1, 2, 3], true)) !== []) {
-                continue;
-            }
-            $result[$modeId] = [
-                'columns' => array_values($columns),
-                'strategy_id' => is_array($candidate) ? (string) ($candidate['strategy_id'] ?? 'unknown') : 'legacy',
-                'statistical_gate' => is_array($candidate) ? ($candidate['statistical_gate'] ?? null) : null,
-                'historical' => is_array($candidate) ? ($candidate['historical'] ?? null) : null,
-                'recent' => is_array($candidate) ? ($candidate['recent'] ?? null) : null,
-                'stage' => 'awaiting_direct',
-            ];
+        $candidate = isset($selection['modes']) ? ($selection['modes']['modo_duplo'] ?? null) : null;
+        $columns = is_array($candidate) ? ($candidate['columns'] ?? null)
+            : (array_is_list($selection) ? array_slice($selection, 0, 2) : null);
+        if (!self::validDoubleColumns($columns)) {
+            return [];
         }
-        return $result;
+        return ['modo_duplo' => [
+            'columns' => array_values($columns),
+            'strategy_id' => is_array($candidate) ? (string) ($candidate['strategy_id'] ?? 'unknown') : 'legacy',
+            'statistical_gate' => is_array($candidate) ? ($candidate['statistical_gate'] ?? null) : null,
+            'historical' => is_array($candidate) ? ($candidate['historical'] ?? null) : null,
+            'recent' => is_array($candidate) ? ($candidate['recent'] ?? null) : null,
+            'stage' => 'awaiting_direct',
+        ]];
+    }
+
+    private static function validDoubleColumns(mixed $columns): bool
+    {
+        if (!is_array($columns) || count($columns) !== 2) {
+            return false;
+        }
+        $values = array_values($columns);
+        return in_array($values[0], [1, 2, 3], true)
+            && in_array($values[1], [1, 2, 3], true)
+            && $values[0] !== $values[1];
     }
 
     public static function empty(): array
@@ -266,22 +296,20 @@ final class OperationalCycle
                 'verification' => 'legacy_without_prospective_confirmation',
             ];
         }
-        foreach (['modo_risco', 'modo_duplo'] as $modeId) {
-            $defaults = [
-                'wins_direct' => 0, 'wins_g1' => 0, 'direct_losses' => 0,
-                'losses' => 0, 'streak' => 0, 'stake_units' => 0, 'net_units' => 0,
-                'financial_totals_scope' => $state['legacy_totals'] === null
-                    ? 'all_recorded' : 'since_adaptive_upgrade',
-            ];
-            if ($modeId === 'modo_duplo' && !isset($state['mode_totals'][$modeId])) {
-                foreach (['wins_direct', 'wins_g1', 'losses'] as $key) {
-                    $defaults[$key] = $state[$key];
-                }
-                // Each resolved legacy G1 or RED necessarily had one direct loss.
-                $defaults['direct_losses'] = $state['wins_g1'] + $state['losses'];
+        $defaults = [
+            'wins_direct' => 0, 'wins_g1' => 0, 'direct_losses' => 0,
+            'losses' => 0, 'streak' => 0, 'stake_units' => 0, 'net_units' => 0,
+            'financial_totals_scope' => $state['legacy_totals'] === null
+                ? 'all_recorded' : 'since_adaptive_upgrade',
+        ];
+        if (!isset($state['mode_totals']['modo_duplo'])) {
+            foreach (['wins_direct', 'wins_g1', 'losses'] as $key) {
+                $defaults[$key] = $state[$key];
             }
-            $state['mode_totals'][$modeId] = ($state['mode_totals'][$modeId] ?? []) + $defaults;
+            // Each resolved legacy G1 or RED necessarily had one direct loss.
+            $defaults['direct_losses'] = $state['wins_g1'] + $state['losses'];
         }
+        $state['mode_totals']['modo_duplo'] = ($state['mode_totals']['modo_duplo'] ?? []) + $defaults;
         // Legacy pending entries lack a verifiable write-confirmation timestamp and are
         // abandoned on the next result instead of fabricating a retrospective decision.
         if (is_array($state['pending']) && !isset($state['pending']['modes'])) {

@@ -151,7 +151,6 @@ final class SupabaseCycleStateRepository
             $pending = [
                 'based_on_round_id' => $pending['based_on_round_id'],
                 'based_on_number' => $pending['based_on_number'],
-                'risk_columns' => $pending['risk_columns'],
                 'double_columns' => $pending['double_columns'],
                 'modes' => $modes,
                 'stage' => $pending['stage'],

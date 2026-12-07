@@ -344,6 +344,9 @@ while ($running) {
                 }
                 $transition = $operationalCycle->advance($cycleState, $round, $selection, $gapDetected);
                 $cycleState = $cycleStateRepository->append($round->roundId, $transition['state'], $round->settledAt);
+                $legacyTotals = is_array($cycleState['legacy_totals'] ?? null) ? $cycleState['legacy_totals'] : [];
+                $totalWins = max(0, (int) ($cycleState['wins_direct'] ?? 0) - (int) ($legacyTotals['wins_direct'] ?? 0))
+                    + max(0, (int) ($cycleState['wins_g1'] ?? 0) - (int) ($legacyTotals['wins_g1'] ?? 0));
 
                 foreach ($transition['events'] as $event) {
                     $eventRound = $event['round'] ?? $round;
@@ -355,30 +358,34 @@ while ($running) {
                             'reason' => $event['type'],
                         ]);
                     }
-                    if (!$isLatest || $telegram === null || $telegramFormatter === null) {
+                    $modeOutcome = in_array($event['type'], ['direct', 'g1', 'red', 'g1_pending'], true);
+                    if (!$isLatest || $telegram === null || $telegramFormatter === null
+                        || ($modeId !== null && $modeId !== 'modo_duplo')
+                        || ($modeOutcome && $modeId !== 'modo_duplo')) {
                         continue;
                     }
                     if ($event['type'] === 'direct') {
                         $publishCycleMessage('direct:' . $roundKey . ':' . $modeId, 'cycle_direct',
-                            $telegramFormatter->corvoDirectWin($eventRound->number, $eventRound->columnNo, $event['streak'], $modeId));
+                            $telegramFormatter->corvoDirectWin($eventRound->number, $eventRound->columnNo, $totalWins));
                     } elseif ($event['type'] === 'g1') {
                         $publishCycleMessage('g1:' . $roundKey . ':' . $modeId, 'cycle_g1',
-                            $telegramFormatter->corvoG1Win($eventRound->number, $eventRound->columnNo, $event['streak'], $modeId));
+                            $telegramFormatter->corvoG1Win($eventRound->number, $eventRound->columnNo, $totalWins));
                     } elseif ($event['type'] === 'red') {
-                        $publishCycleMessage('red:' . $roundKey . ':' . $modeId, 'cycle_red', $telegramFormatter->corvoRed($modeId));
+                        $publishCycleMessage('red:' . $roundKey . ':' . $modeId, 'cycle_red',
+                            $telegramFormatter->corvoRed($eventRound->number, $eventRound->columnNo));
                     } elseif ($event['type'] === 'cycle_report') {
                         $publishCycleMessage('report:' . $roundKey, 'cycle_report', $telegramFormatter->corvoCycleReport($cycleState));
-                    } elseif ($event['type'] === 'projection' && $sourceStillCurrent($eventRound)) {
+                    } elseif ($event['type'] === 'projection'
+                        && array_keys($event['pending']['modes'] ?? []) === ['modo_duplo']
+                        && $sourceStillCurrent($eventRound)) {
                         $publishCycleMessage('projection:' . $roundKey, 'projection',
                             $telegramFormatter->corvoProjection(
                                 $event['pending']['based_on_number'],
-                                $event['pending']['risk_columns'],
-                                $event['pending']['double_columns'],
-                                $event['pending']['modes']
+                                $event['pending']['double_columns']
                             ));
                     } elseif ($event['type'] === 'g1_pending' && $sourceStillCurrent($eventRound)) {
                         $publishCycleMessage('g1-pending:' . $roundKey . ':' . $modeId, 'cycle_g1',
-                            $telegramFormatter->corvoG1Pending($eventRound->number, $eventRound->columnNo, $modeId));
+                            $telegramFormatter->corvoG1Pending($eventRound->number, $eventRound->columnNo));
                     }
                 }
                 if ($isLatest && $selection !== null && $cycleState['pending'] === null

@@ -18,8 +18,8 @@ Plataforma modular de coleta e pesquisa estatística da Immersive Roulette, excl
 ## Ciclo operacional do CORVO
 
 - O Adaptive Engine reavalia onze hipóteses sobre uma janela de 50 rodadas e ordena os candidatos separadamente em cada modo, usando desempenho histórico e recente.
-- A projeção experimental registra MODO RISCO (uma coluna), MODO DUPLO (duas colunas), hipótese e rodada-base. São decisões virtuais sem garantia ou certificação de vantagem.
-- Cada modo acompanha seus próprios acertos, perdas, exposição e G1. Nenhum ciclo novo começa enquanto algum modo estiver pendente; após G1 não há cooldown fixo.
+- O ciclo operacional e as publicações usam apenas MODO DUPLO (duas colunas). A hipótese e a rodada-base continuam registradas; as decisões são virtuais e não possuem garantia ou certificação de vantagem.
+- O ciclo acompanha os acertos, perdas, exposição e G1 do MODO DUPLO. Nenhum ciclo novo começa enquanto esse modo estiver pendente; após G1 não há cooldown fixo. O histórico anterior do MODO RISCO permanece separado no banco.
 - A intenção é projetar em até dois resultados quando houver fonte saudável e persistência e publicação disponíveis; falhas ou lacunas impedem prometer essa cadência. No backlog não são criadas projeções retroativas.
 - Os logs incluem idade da última rodada da API e duração do GET/parser (`latest_age_seconds` e `api_fetch_duration_ms`) para separar atraso da fonte de demora de consulta.
 - Decisões e snapshots são gravados em `simulation_runs` antes dos resultados correspondentes; decisões sem confirmação temporal não são pontuadas. Reiniciar o worker não limpa contadores nem repete mensagens já reivindicadas.
@@ -78,7 +78,7 @@ A migration `202612060002_add_column_no.sql` adiciona `column_no` como coluna ge
 - `src/Roulette/Statistics/` contém mapeamento de coluna, estatísticas de padrões, risco, validação, backtest e simulação virtual.
 - Backtest e simulação recebem callback explícito; `StrategyLab` avalia onze hipóteses separadas em dois modos. A hipótese de frequência mínima usa a ocorrência da coluna menos frequente como gatilho para excluí-la; empate na frequência mínima é inconclusivo e zero é separado.
 - `202612060003_create_simulation_runs.sql` prepara armazenamento de relatórios virtuais auditáveis e ledger de idempotência. Migration 003 já está aplicada em production conforme registro do projeto.
-- Relatórios Telegram são desligados por padrão. Para opt-in, configure `TELEGRAM_REPORTS_ENABLED=true`, `TELEGRAM_BOT_TOKEN` e `TELEGRAM_CHAT_ID` em ambiente privado. Projeções são separadas por hipótese/modo e dependem de fonte saudável.
+- Relatórios Telegram são desligados por padrão. Para opt-in, configure `TELEGRAM_REPORTS_ENABLED=true`, `TELEGRAM_BOT_TOKEN` e `TELEGRAM_CHAT_ID` em ambiente privado. As publicações mostram somente o MODO DUPLO e dependem de fonte saudável; métricas e identificadores das hipóteses ficam no dashboard protegido.
 - Formatter HTML usa a identidade CORVO DA ROLETA | FREE. Botões opcionais usam `TELEGRAM_STATISTICS_URL` e `TELEGRAM_METHODOLOGY_URL` (HTTPS). Resultados, projeções e startup usam ledger persistente dentro de `simulation_runs`, sem migration adicional.
 - O `StrategyLab` compara cada hipótese em walk-forward, MODO RISCO, MODO DUPLO, G1 virtual, intervalos exploratórios, baseline aleatório e retorno teórico. Consulte `docs/ARCHITECTURE.md` para definições e limitações.
 - `ADMIN_DASHBOARD_TOKEN` deve ser configurado como secret privado com pelo menos 32 caracteres; sem ele o dashboard falha fechado.
