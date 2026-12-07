@@ -20,6 +20,12 @@ final class OperationalCycle
         $column = $round->columnNo;
         $canProject = true;
 
+        if (!is_array($pending) && $state['cooldown_rounds'] > 0) {
+            $state['cooldown_rounds']--;
+            $canProject = false;
+            $events[] = ['type' => 'cooldown', 'round' => $round, 'remaining_rounds' => $state['cooldown_rounds']];
+        }
+
         if ($gapDetected && is_array($pending)) {
             $state['pending'] = null;
             $events[] = ['type' => 'gap_reset', 'round' => $round];
@@ -43,11 +49,14 @@ final class OperationalCycle
             } elseif ($column !== null && in_array($column, $coveredColumns, true)) {
                 $state['wins_g1']++;
                 $state['streak']++;
+                $state['cooldown_rounds'] = 2;
+                $canProject = false;
                 $events[] = ['type' => 'g1', 'round' => $round];
                 $state['pending'] = null;
             } else {
                 $state['losses']++;
                 $state['streak'] = 0;
+                $state['cooldown_rounds'] = 0;
                 $events[] = ['type' => 'red', 'round' => $round];
                 $events[] = ['type' => 'cycle_report'];
                 $state['pending'] = null;
@@ -88,6 +97,7 @@ final class OperationalCycle
             'wins_g1' => 0,
             'losses' => 0,
             'streak' => 0,
+            'cooldown_rounds' => 0,
         ];
     }
 
@@ -99,7 +109,7 @@ final class OperationalCycle
                 $state[$key] = $default;
             }
         }
-        foreach (['wins_direct', 'wins_g1', 'losses', 'streak'] as $counter) {
+        foreach (['wins_direct', 'wins_g1', 'losses', 'streak', 'cooldown_rounds'] as $counter) {
             $state[$counter] = max(0, (int) $state[$counter]);
         }
         if (is_array($state['pending'])

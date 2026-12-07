@@ -296,15 +296,26 @@ $test('operational cycle persists through direct, G1, and RED transitions', stat
     assertSameValue(false, in_array('projection', array_column($transition['events'], 'type'), true), 'Do not replace an unresolved entry.');
 
     $g1 = fixtureRound('cycle-g1', 5, 'red', 'odd', '2026-01-01T00:00:04Z', '2026-01-01T00:00:05Z');
-    $state = $cycle->advance($state, $g1, [1, 2, 3])['state'];
+    $state = $cycle->advance($state, $g1, null)['state'];
     assertSameValue(1, $state['wins_g1'], 'G1 hit increments the durable cumulative counter.');
     assertSameValue(1, $state['streak'], 'G1 hit increments the win streak.');
 
-    $directMiss = fixtureRound('cycle-direct-miss', 1, 'red', 'odd', '2026-01-01T00:00:06Z', '2026-01-01T00:00:07Z');
-    $state = $cycle->advance($state, $directMiss, [2, 3, 1])['state'];
-    $g1Miss = fixtureRound('cycle-g1-miss', 4, 'black', 'even', '2026-01-01T00:00:08Z', '2026-01-01T00:00:09Z');
-    $state = $cycle->advance($state, $g1Miss, [1, 2, 3])['state'];
-    $red = fixtureRound('cycle-red', 4, 'black', 'even', '2026-01-01T00:00:10Z', '2026-01-01T00:00:11Z');
+    foreach ([8, 9] as $index => $number) {
+        $wait = fixtureRound(
+            'cycle-g1-cooldown-' . $index,
+            $number,
+            $number === 8 ? 'black' : 'red',
+            $number === 8 ? 'even' : 'odd',
+            sprintf('2026-01-01T00:00:%02dZ', 6 + ($index * 2)),
+            sprintf('2026-01-01T00:00:%02dZ', 7 + ($index * 2))
+        );
+        $state = $cycle->advance($state, $wait, null)['state'];
+    }
+    $directBase = fixtureRound('cycle-direct-base', 1, 'red', 'odd', '2026-01-01T00:00:10Z', '2026-01-01T00:00:11Z');
+    $state = $cycle->advance($state, $directBase, [2, 3, 1])['state'];
+    $directMiss = fixtureRound('cycle-direct-miss', 1, 'red', 'odd', '2026-01-01T00:00:12Z', '2026-01-01T00:00:13Z');
+    $state = $cycle->advance($state, $directMiss, [1, 2, 3])['state'];
+    $red = fixtureRound('cycle-red', 4, 'black', 'even', '2026-01-01T00:00:14Z', '2026-01-01T00:00:15Z');
     $transition = $cycle->advance($state, $red, [1, 2, 3]);
     assertSameValue(['red', 'cycle_report', 'projection'], array_column($transition['events'], 'type'), 'RED must trigger the report and next projection.');
     assertSameValue(1, $transition['state']['wins_g1'], 'Accumulated wins survive RED.');
@@ -332,6 +343,38 @@ $test('operational cycle suppresses RED across detected source gaps', static fun
     assertSameValue(0, $transition['state']['losses'], 'A missing interval must not be settled as a RED.');
     assertSameValue(null, $transition['state']['pending'], 'The uncertain cycle must be abandoned.');
     assertSameValue(['gap_reset'], array_column($transition['events'], 'type'), 'Gap handling emits only the reset event without a validated selection.');
+});
+
+$test('operational cycle waits two observed rounds after a G1 win', static function (): void {
+    $cycle = new OperationalCycle();
+    $base = fixtureRound('cooldown-base', 20, 'black', 'even', '2026-01-01T00:02:00Z', '2026-01-01T00:02:01Z');
+    $state = $cycle->advance(OperationalCycle::empty(), $base, [2, 3, 1])['state'];
+    $directMiss = fixtureRound('cooldown-direct-miss', 1, 'red', 'odd', '2026-01-01T00:02:02Z', '2026-01-01T00:02:03Z');
+    $state = $cycle->advance($state, $directMiss, [1, 2, 3])['state'];
+    $g1Hit = fixtureRound('cooldown-g1-hit', 5, 'red', 'odd', '2026-01-01T00:02:04Z', '2026-01-01T00:02:05Z');
+    $transition = $cycle->advance($state, $g1Hit, [2, 1, 3]);
+    $state = $transition['state'];
+    assertSameValue(['g1'], array_column($transition['events'], 'type'), 'G1 win starts cooldown instead of projecting immediately.');
+    assertSameValue(2, $state['cooldown_rounds'], 'Two subsequent observed rounds are held.');
+
+    foreach ([8, 9] as $index => $number) {
+        $round = fixtureRound(
+            'cooldown-wait-' . $index,
+            $number,
+            $number === 8 ? 'black' : 'red',
+            $number === 8 ? 'even' : 'odd',
+            sprintf('2026-01-01T00:02:%02dZ', 6 + ($index * 2)),
+            sprintf('2026-01-01T00:02:%02dZ', 7 + ($index * 2))
+        );
+        $transition = $cycle->advance($state, $round, [2, 1, 3]);
+        $state = $transition['state'];
+        assertTrue(!in_array('projection', array_column($transition['events'], 'type'), true), 'No entry is projected during either cooldown round.');
+    }
+    assertSameValue(0, $state['cooldown_rounds'], 'Cooldown ends after two observed rounds.');
+
+    $resume = fixtureRound('cooldown-resume', 10, 'black', 'even', '2026-01-01T00:02:10Z', '2026-01-01T00:02:11Z');
+    $transition = $cycle->advance($state, $resume, [2, 1, 3]);
+    assertTrue(in_array('projection', array_column($transition['events'], 'type'), true), 'Signal generation resumes on the round after the two-round pause.');
 });
 
 $test('automatic strategy selection remains off until OOS validation is sufficient', static function () use ($parser): void {
@@ -374,6 +417,7 @@ $test('operational Telegram templates use the requested CORVO messages', static 
     assertTrue(str_contains($projection, 'Entrada após: <b>17</b>'), 'Projection shows the trigger number instead of its round ID.');
     assertTrue(str_contains($formatter->corvoDirectWin(5, 2, 4), 'WIN DIRETO'), 'Direct-win template is available.');
     assertTrue(str_contains($formatter->corvoG1Win(5, 2, 4), 'WIN G1'), 'G1 template is available.');
+    assertTrue(str_contains($formatter->corvoG1Win(5, 2, 4), 'Aguardar 2 rodadas'), 'G1 win template explains the two-round cooldown.');
     assertTrue(str_contains($formatter->corvoRed(), 'Encerrando ciclo'), 'RED template is available.');
     assertTrue(str_contains($formatter->corvoCycleReport(['wins_direct' => 2, 'wins_g1' => 1, 'losses' => 1]), 'Assertividade: 75,00%'), 'Cycle report computes cumulative accuracy.');
     assertTrue(str_contains($formatter->apiUnavailable('roleta', 'stale_source_snapshot'), 'atualizar a fonte: roleta'), 'Source outage copy uses a direct, grammatical source label.');

@@ -49,7 +49,8 @@ final class TelegramFormatter
             '✅ <b>WIN G1</b>',
             '🎲 Número: <b>' . $number . '</b>' . "\n" .
             '📊 Coluna: <b>' . self::columnLabel($column) . '</b>' . "\n\n" .
-            '🏆 Sequência de WINs: <b>' . $streak . '</b>',
+            '🏆 Sequência de WINs: <b>' . $streak . '</b>' . "\n" .
+            '⏳ Aguardar 2 rodadas antes da próxima entrada.',
             'Nada passa despercebido. 18+ | Jogue com responsabilidade.'
         );
     }

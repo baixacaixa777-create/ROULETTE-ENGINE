@@ -130,6 +130,11 @@ if (!$telegramIntervalValid) {
 
 $telegramErrorContext = static function (Throwable $exception): array {
     $context = ['error_type' => get_class($exception)];
+    if ($exception instanceof TypeError) {
+        $context['error_file'] = basename($exception->getFile());
+        $context['error_line'] = $exception->getLine();
+        $context['error_message'] = substr($exception->getMessage(), 0, 240);
+    }
     if ($exception instanceof HttpException) {
         if ($exception->statusCode !== null) {
             $context['http_status'] = $exception->statusCode;
@@ -314,7 +319,9 @@ while ($running) {
                 }
             }
 
-            $latestRoundEvents = [];
+            $latestOutcomeEvent = null;
+            $latestCycleReportEvent = null;
+            $latestProjectionEvent = null;
             foreach ($report->newRounds as $newRound) {
                 $lastSettledAt = $cycleState['last_settled_at'] ?? null;
                 if (is_string($lastSettledAt) && $newRound->settledAt <= new DateTimeImmutable($lastSettledAt)) {
@@ -354,7 +361,15 @@ while ($running) {
                 $transition = $operationalCycle->advance($cycleState, $newRound, $ranked, $gapDetected);
                 $cycleState = $transition['state'];
                 $cycleStateRepository->append($newRound->roundId, $cycleState, $newRound->settledAt);
-                $latestRoundEvents = $transition['events'];
+                foreach ($transition['events'] as $event) {
+                    if (in_array($event['type'], ['direct', 'g1', 'red', 'g1_pending'], true)) {
+                        $latestOutcomeEvent = $event;
+                    } elseif ($event['type'] === 'cycle_report') {
+                        $latestCycleReportEvent = $event;
+                    } elseif ($event['type'] === 'projection') {
+                        $latestProjectionEvent = $event;
+                    }
+                }
             }
 
             if ($report->newRounds !== []) {
@@ -366,7 +381,12 @@ while ($running) {
                     ]);
                 }
                 $latestNewRound = $report->newRounds[array_key_last($report->newRounds)];
-                foreach ($latestRoundEvents as $event) {
+                $eventsToPublish = array_values(array_filter([
+                    $latestOutcomeEvent,
+                    $latestCycleReportEvent,
+                    $latestProjectionEvent,
+                ], static fn (mixed $event): bool => is_array($event)));
+                foreach ($eventsToPublish as $event) {
                     $eventRound = $event['round'] ?? $latestNewRound;
                     $roundKey = $eventRound->roundId;
                     if ($event['type'] === 'direct') {
@@ -434,7 +454,9 @@ while ($running) {
         $publishUnavailableNotice(
             'collector-error:' . $config->tableId . ':' . $failureFingerprint . ':' . intdiv(time(), 900),
             'roleta',
-            get_class($exception)
+            $exception instanceof TypeError
+                ? 'TypeError:' . basename($exception->getFile()) . ':' . $exception->getLine()
+                : get_class($exception)
         );
     }
 
