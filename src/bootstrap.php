@@ -38,6 +38,7 @@ $files = [
     'Telegram/TelegramFormatter.php',
     'Telegram/TelegramNotificationGate.php',
     'Telegram/TelegramService.php',
+    'Telegram/TelegramEventPublisher.php',
     'Collector/CollectionReport.php',
     'Collector/RoundMonitor.php',
     'Collector/RoundCollector.php',

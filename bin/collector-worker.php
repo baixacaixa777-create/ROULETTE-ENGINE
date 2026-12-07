@@ -22,6 +22,7 @@ use RouletteEngine\Support\Logger;
 use RouletteEngine\Telegram\TelegramFormatter;
 use RouletteEngine\Telegram\TelegramNotificationGate;
 use RouletteEngine\Telegram\TelegramService;
+use RouletteEngine\Telegram\TelegramEventPublisher;
 
 $running = true;
 
@@ -92,6 +93,7 @@ $collector = new RoundCollector(
 $pollIntervalSeconds = min($config->intervalSeconds, 5);
 $telegram = null;
 $telegramFormatter = null;
+$telegramEventPublisher = null;
 $telegramGate = new TelegramNotificationGate();
 $deploymentAnnouncementAttempted = false;
 $lastAdaptiveSourceId = null;
@@ -120,6 +122,23 @@ if (!$telegramIntervalValid) {
             $telegramFormatter = new TelegramFormatter(
                 trim(getenv('TELEGRAM_STATISTICS_URL') ?: ''),
                 trim(getenv('TELEGRAM_METHODOLOGY_URL') ?: '')
+            );
+            // Event sends are non-idempotent: do not retry ambiguous requests.
+            $eventHttpClient = new RetryingHttpClient(
+                new StreamHttpTransport(min($config->timeoutSeconds, 5)),
+                maxAttempts: 1,
+                baseDelayMilliseconds: 0
+            );
+            $telegramEventPublisher = new TelegramEventPublisher(
+                new TelegramService($eventHttpClient, $token, $chatId),
+                dirname(__DIR__) . '/assets/telegram/stickers',
+                static function (string $stage, Throwable $exception): void {
+                    $context = ['stage' => $stage, 'error_type' => get_class($exception)];
+                    if ($exception instanceof HttpException && $exception->statusCode !== null) {
+                        $context['http_status'] = $exception->statusCode;
+                    }
+                    Logger::log('warning', 'Telegram event visual action failed', $context);
+                }
             );
         } catch (Throwable $exception) {
             Logger::log('error', 'Telegram button URL configuration is invalid; reports remain disabled');
@@ -178,10 +197,17 @@ $publishUnavailableNotice = static function (string $eventKey, string $sourceNam
     }
 };
 
-$publishCycleMessage = static function (string $eventKey, string $eventType, string $html) use (
+$publishCycleMessage = static function (
+    string $eventKey,
+    string $eventType,
+    string $html,
+    ?string $visualEvent = null,
+    ?callable $isCurrent = null,
+) use (
     $deliveryLedger,
     &$telegram,
     &$telegramFormatter,
+    &$telegramEventPublisher,
     $telegramErrorContext
 ): void {
     if ($telegram === null || $telegramFormatter === null) {
@@ -193,7 +219,11 @@ $publishCycleMessage = static function (string $eventKey, string $eventType, str
             $eventType,
             ['table_id' => getenv('ROULETTE_TABLE_ID') ?: '']
         )) {
-            $telegram->publishHtml($html, $telegramFormatter->inlineKeyboard());
+            if ($visualEvent !== null && $telegramEventPublisher !== null) {
+                $telegramEventPublisher->publish($visualEvent, $html, $telegramFormatter->inlineKeyboard(), $isCurrent);
+            } else {
+                $telegram->publishHtml($html, $telegramFormatter->inlineKeyboard());
+            }
         }
     } catch (Throwable $exception) {
         Logger::log('error', 'Operational cycle Telegram message failed', $telegramErrorContext($exception));
@@ -366,15 +396,18 @@ while ($running) {
                     }
                     if ($event['type'] === 'direct') {
                         $publishCycleMessage('direct:' . $roundKey . ':' . $modeId, 'cycle_direct',
-                            $telegramFormatter->corvoDirectWin($eventRound->number, $eventRound->columnNo, $totalWins));
+                            $telegramFormatter->corvoDirectWin($eventRound->number, $eventRound->columnNo, $totalWins),
+                            'direct');
                     } elseif ($event['type'] === 'g1') {
                         $publishCycleMessage('g1:' . $roundKey . ':' . $modeId, 'cycle_g1',
-                            $telegramFormatter->corvoG1Win($eventRound->number, $eventRound->columnNo, $totalWins));
+                            $telegramFormatter->corvoG1Win($eventRound->number, $eventRound->columnNo, $totalWins),
+                            'g1');
                     } elseif ($event['type'] === 'red') {
                         $publishCycleMessage('red:' . $roundKey . ':' . $modeId, 'cycle_red',
-                            $telegramFormatter->corvoRed($eventRound->number, $eventRound->columnNo));
+                            $telegramFormatter->corvoRed($eventRound->number, $eventRound->columnNo), 'red');
                     } elseif ($event['type'] === 'cycle_report') {
-                        $publishCycleMessage('report:' . $roundKey, 'cycle_report', $telegramFormatter->corvoCycleReport($cycleState));
+                        $publishCycleMessage('report:' . $roundKey, 'cycle_report',
+                            $telegramFormatter->corvoCycleReport($cycleState), 'cycle_report');
                     } elseif ($event['type'] === 'projection'
                         && array_keys($event['pending']['modes'] ?? []) === ['modo_duplo']
                         && $sourceStillCurrent($eventRound)) {
@@ -382,10 +415,11 @@ while ($running) {
                             $telegramFormatter->corvoProjection(
                                 $event['pending']['based_on_number'],
                                 $event['pending']['double_columns']
-                            ));
+                            ), 'projection', static fn (): bool => $sourceStillCurrent($eventRound));
                     } elseif ($event['type'] === 'g1_pending' && $sourceStillCurrent($eventRound)) {
                         $publishCycleMessage('g1-pending:' . $roundKey . ':' . $modeId, 'cycle_g1',
-                            $telegramFormatter->corvoG1Pending($eventRound->number, $eventRound->columnNo));
+                            $telegramFormatter->corvoG1Pending($eventRound->number, $eventRound->columnNo),
+                            'g1_pending', static fn (): bool => $sourceStillCurrent($eventRound));
                     }
                 }
                 if ($isLatest && $selection !== null && $cycleState['pending'] === null

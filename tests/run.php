@@ -35,6 +35,7 @@ use RouletteEngine\Roulette\Statistics\ValidationEngine;
 use RouletteEngine\Telegram\TelegramService;
 use RouletteEngine\Telegram\TelegramFormatter;
 use RouletteEngine\Telegram\TelegramNotificationGate;
+use RouletteEngine\Telegram\TelegramEventPublisher;
 
 require dirname(__DIR__) . '/src/bootstrap.php';
 
@@ -285,6 +286,258 @@ $test('Telegram play button is available without optional links', static functio
         $keyboard['inline_keyboard'][0][0]['url'],
         'The affiliate parameters must remain intact.'
     );
+});
+
+$test('Telegram sticker assets are static 512px WebP files below the upload limit', static function (): void {
+    $directory = dirname(__DIR__) . '/assets/telegram/stickers';
+    foreach (['projection.webp', 'g1-pending.webp', 'direct-win.webp', 'red.webp'] as $filename) {
+        $path = $directory . '/' . $filename;
+        assertTrue(is_file($path), 'Each supplied event must have its packaged sticker.');
+        assertTrue(filesize($path) <= 512 * 1024, 'Sticker must remain within Telegram upload size.');
+        $image = getimagesize($path);
+        assertTrue(is_array($image), 'Sticker must be a readable image.');
+        assertSameValue([512, 512, IMAGETYPE_WEBP], [$image[0], $image[1], $image[2]], 'Sticker must be 512x512 WebP.');
+    }
+});
+
+$test('Telegram operational stickers precede text and both receive the selected reaction', static function (): void {
+    $directory = dirname(__DIR__) . '/assets/telegram/stickers';
+    $cases = [
+        'projection' => ['projection.webp', '👀'],
+        'g1_pending' => ['g1-pending.webp', '🤔'],
+        'direct' => ['direct-win.webp', '🎉'],
+        'red' => ['red.webp', '😢'],
+    ];
+    foreach ($cases as $event => [$filename, $emoji]) {
+        $transport = new QueueTransport([
+            new HttpResponse(200, '{"ok":true,"result":{"message_id":101}}'),
+            new HttpResponse(200, '{"ok":true,"result":{"message_id":102}}'),
+            new HttpResponse(200, '{"ok":true,"result":true}'),
+            new HttpResponse(200, '{"ok":true,"result":true}'),
+        ]);
+        $service = new TelegramService(new RetryingHttpClient($transport, 1, 0), 'test-token', 'test-chat');
+        $publisher = new TelegramEventPublisher($service, $directory);
+        $keyboard = (new TelegramFormatter())->inlineKeyboard();
+        $publisher->publish($event, '<b>Fixture</b>', $keyboard);
+
+        assertSameValue(4, count($transport->calls), 'One sticker, text, and two reactions are sent.');
+        assertTrue(str_ends_with($transport->calls[0]['url'], '/sendSticker'), 'Sticker is sent first.');
+        assertTrue(str_starts_with($transport->calls[0]['headers']['Content-Type'], 'multipart/form-data; boundary='), 'Sticker is a multipart upload.');
+        assertTrue(str_contains($transport->calls[0]['body'], file_get_contents($directory . '/' . $filename)), 'The event uploads its own packaged artwork.');
+        assertTrue(str_ends_with($transport->calls[1]['url'], '/sendMessage'), 'Text is sent after the sticker.');
+        $message = json_decode($transport->calls[1]['body'], true, 32, JSON_THROW_ON_ERROR);
+        assertSameValue($keyboard, $message['reply_markup'], 'The play button remains attached to the text.');
+        foreach ([2 => 101, 3 => 102] as $index => $id) {
+            assertTrue(str_ends_with($transport->calls[$index]['url'], '/setMessageReaction'), 'The reaction is sent after both messages.');
+            $reaction = json_decode($transport->calls[$index]['body'], true, 32, JSON_THROW_ON_ERROR);
+            assertSameValue($id, $reaction['message_id'], 'Reaction targets the correct Telegram message ID.');
+            assertSameValue([['type' => 'emoji', 'emoji' => $emoji]], $reaction['reaction'], 'Reaction matches the event.');
+        }
+    }
+});
+
+$test('Telegram G1 win and cycle report use only text and a reaction', static function (): void {
+    foreach (['g1' => '🤝', 'cycle_report' => '🫡'] as $event => $emoji) {
+        $transport = new QueueTransport([
+            new HttpResponse(200, '{"ok":true,"result":{"message_id":201}}'),
+            new HttpResponse(200, '{"ok":true,"result":true}'),
+        ]);
+        $publisher = new TelegramEventPublisher(
+            new TelegramService(new RetryingHttpClient($transport, 1, 0), 'test-token', 'test-chat'),
+            dirname(__DIR__) . '/assets/telegram/stickers'
+        );
+        $publisher->publish($event, '<b>Fixture</b>', (new TelegramFormatter())->inlineKeyboard());
+        assertSameValue(2, count($transport->calls), 'No sticker is sent for G1 win or report.');
+        assertTrue(str_ends_with($transport->calls[0]['url'], '/sendMessage'), 'Text is sent first.');
+        assertTrue(str_ends_with($transport->calls[1]['url'], '/setMessageReaction'), 'Only the text is reacted to.');
+        $reaction = json_decode($transport->calls[1]['body'], true, 32, JSON_THROW_ON_ERROR);
+        assertSameValue([['type' => 'emoji', 'emoji' => $emoji]], $reaction['reaction'], 'Text has the event reaction.');
+    }
+});
+
+$test('Telegram spaces message attempts even across different events', static function (): void {
+    $now = 5_000_000_000;
+    $delays = [];
+    $transport = new QueueTransport([
+        new HttpResponse(200, '{"ok":true,"result":{"message_id":211}}'),
+        new HttpResponse(200, '{"ok":true,"result":true}'),
+        new HttpResponse(200, '{"ok":true,"result":{"message_id":212}}'),
+        new HttpResponse(200, '{"ok":true,"result":true}'),
+    ]);
+    $publisher = new TelegramEventPublisher(
+        new TelegramService(new RetryingHttpClient($transport, 1, 0), 'test-token', 'test-chat'),
+        dirname(__DIR__) . '/assets/telegram/stickers',
+        null,
+        static function () use (&$now): int { return $now; },
+        static function (int $microseconds) use (&$now, &$delays): void {
+            $delays[] = $microseconds;
+            $now += $microseconds * 1_000;
+        }
+    );
+    $publisher->publish('g1', '<b>Fixture</b>', []);
+    $publisher->publish('cycle_report', '<b>Fixture</b>', []);
+    assertSameValue([1_000_000], $delays, 'Messages in the same chat must be spaced by one second.');
+});
+
+$test('Telegram pacing starts after the source freshness check', static function (): void {
+    $now = 8_000_000_000;
+    $delays = [];
+    $checks = 0;
+    $transport = new QueueTransport([
+        new HttpResponse(200, '{"ok":true,"result":{"message_id":221}}'),
+        new HttpResponse(200, '{"ok":true,"result":{"message_id":222}}'),
+        new HttpResponse(200, '{"ok":true,"result":true}'),
+        new HttpResponse(200, '{"ok":true,"result":true}'),
+    ]);
+    $publisher = new TelegramEventPublisher(
+        new TelegramService(new RetryingHttpClient($transport, 1, 0), 'test-token', 'test-chat'),
+        dirname(__DIR__) . '/assets/telegram/stickers',
+        null,
+        static function () use (&$now): int { return $now; },
+        static function (int $microseconds) use (&$now, &$delays): void {
+            $delays[] = $microseconds;
+            $now += $microseconds * 1_000;
+        }
+    );
+    $publisher->publish('projection', '<b>Fixture</b>', [], static function () use (&$now, &$checks): bool {
+        if (++$checks === 1) {
+            $now += 3_000_000_000;
+        }
+        return true;
+    });
+    assertSameValue([1_000_000], $delays, 'A slow source check must not cause back-to-back sticker and text sends.');
+    assertSameValue(2, $checks, 'Source is rechecked after the pacing delay.');
+});
+
+$test('Telegram sticker and reaction failures do not suppress operational text', static function (): void {
+    $failures = [];
+    $transport = new QueueTransport([
+        new HttpResponse(400, '{"ok":false}'),
+        new HttpResponse(200, '{"ok":true,"result":{"message_id":202}}'),
+        new HttpResponse(400, '{"ok":false}'),
+    ]);
+    $publisher = new TelegramEventPublisher(
+        new TelegramService(new RetryingHttpClient($transport, 1, 0), 'test-token', 'test-chat'),
+        dirname(__DIR__) . '/assets/telegram/stickers',
+        static function (string $stage, Throwable $exception) use (&$failures): void { $failures[] = $stage; }
+    );
+    $publisher->publish('direct', '<b>Fixture</b>', []);
+    assertSameValue(['sticker', 'reaction'], $failures, 'Auxiliary failures are reported independently.');
+    assertTrue(str_ends_with($transport->calls[1]['url'], '/sendMessage'), 'Text is still sent after sticker failure.');
+    assertSameValue(202, json_decode($transport->calls[2]['body'], true, 32, JSON_THROW_ON_ERROR)['message_id'], 'The text still receives a reaction attempt.');
+});
+
+$test('Telegram attempts both reactions independently and ignores unusable IDs', static function (): void {
+    $failures = [];
+    $transport = new QueueTransport([
+        new HttpResponse(200, '{"ok":true,"result":{"message_id":301}}'),
+        new HttpResponse(200, '{"ok":true,"result":{"message_id":302}}'),
+        new HttpResponse(400, '{"ok":false}'),
+        new HttpResponse(200, '{"ok":true,"result":true}'),
+    ]);
+    $publisher = new TelegramEventPublisher(
+        new TelegramService(new RetryingHttpClient($transport, 1, 0), 'test-token', 'test-chat'),
+        dirname(__DIR__) . '/assets/telegram/stickers',
+        static function (string $stage, Throwable $exception) use (&$failures): void { $failures[] = $stage; }
+    );
+    $publisher->publish('direct', '<b>Fixture</b>', []);
+    assertSameValue(['reaction'], $failures, 'One failed reaction must not prevent the other.');
+    assertSameValue(302, json_decode($transport->calls[3]['body'], true, 32, JSON_THROW_ON_ERROR)['message_id'], 'The text reaction is still attempted.');
+
+    $transport = new QueueTransport([
+        new HttpResponse(200, '{"ok":true,"result":{"message_id":0}}'),
+        new HttpResponse(200, '{"ok":true,"result":{"message_id":303}}'),
+        new HttpResponse(200, '{"ok":true,"result":true}'),
+    ]);
+    $publisher = new TelegramEventPublisher(
+        new TelegramService(new RetryingHttpClient($transport, 1, 0), 'test-token', 'test-chat'),
+        dirname(__DIR__) . '/assets/telegram/stickers'
+    );
+    $publisher->publish('direct', '<b>Fixture</b>', []);
+    assertSameValue(3, count($transport->calls), 'Message ID zero is not used in a reaction.');
+    assertSameValue(303, json_decode($transport->calls[2]['body'], true, 32, JSON_THROW_ON_ERROR)['message_id'], 'A valid message ID is still reacted to.');
+});
+
+$test('Telegram stale projections remove their sticker and never send obsolete text', static function (): void {
+    $transport = new QueueTransport([
+        new HttpResponse(200, '{"ok":true,"result":{"message_id":401}}'),
+        new HttpResponse(200, '{"ok":true,"result":true}'),
+    ]);
+    $publisher = new TelegramEventPublisher(
+        new TelegramService(new RetryingHttpClient($transport, 1, 0), 'test-token', 'test-chat'),
+        dirname(__DIR__) . '/assets/telegram/stickers'
+    );
+    $checks = 0;
+    $publisher->publish('projection', '<b>Fixture</b>', [], static function () use (&$checks): bool {
+        return ++$checks === 1;
+    });
+    assertSameValue(2, count($transport->calls), 'Stale event only sends and then removes its sticker.');
+    assertTrue(str_ends_with($transport->calls[1]['url'], '/deleteMessage'), 'Already-sent stale sticker is removed when possible.');
+    assertSameValue(401, json_decode($transport->calls[1]['body'], true, 32, JSON_THROW_ON_ERROR)['message_id'], 'The correct sticker is removed.');
+
+    $transport = new QueueTransport([]);
+    $publisher = new TelegramEventPublisher(
+        new TelegramService(new RetryingHttpClient($transport, 1, 0), 'test-token', 'test-chat'),
+        dirname(__DIR__) . '/assets/telegram/stickers'
+    );
+    $publisher->publish('g1_pending', '<b>Fixture</b>', [], static fn (): bool => false);
+    assertSameValue([], $transport->calls, 'A stale event sends nothing.');
+});
+
+$test('Telegram freshness errors fail closed and cannot hide text after a sticker error', static function (): void {
+    $failures = [];
+    $transport = new QueueTransport([
+        new HttpResponse(200, '{"ok":true,"result":{"message_id":402}}'),
+        new HttpResponse(200, '{"ok":true,"result":true}'),
+    ]);
+    $publisher = new TelegramEventPublisher(
+        new TelegramService(new RetryingHttpClient($transport, 1, 0), 'test-token', 'test-chat'),
+        dirname(__DIR__) . '/assets/telegram/stickers',
+        static function (string $stage, Throwable $exception) use (&$failures): void { $failures[] = $stage; }
+    );
+    $checks = 0;
+    $publisher->publish('projection', '<b>Fixture</b>', [], static function () use (&$checks): bool {
+        if (++$checks === 1) {
+            return true;
+        }
+        throw new RuntimeException('Synthetic source failure.');
+    });
+    assertSameValue(['freshness'], $failures, 'A source error is reported without exposing its message.');
+    assertSameValue(2, count($transport->calls), 'An uncertain source does not allow a stale message.');
+    assertTrue(str_ends_with($transport->calls[1]['url'], '/deleteMessage'), 'Sticker cleanup is still attempted.');
+
+    $transport = new QueueTransport([
+        new HttpResponse(200, '{"ok":true,"result":{"message_id":403}}'),
+        new HttpResponse(200, '{"ok":true,"result":true}'),
+    ]);
+    $publisher = new TelegramEventPublisher(
+        new TelegramService(new RetryingHttpClient($transport, 1, 0), 'test-token', 'test-chat'),
+        dirname(__DIR__) . '/nonexistent-sticker-fixture',
+        static function (string $stage, Throwable $exception): void { throw new RuntimeException('Synthetic logger failure.'); }
+    );
+    $publisher->publish('direct', '<b>Fixture</b>', []);
+    assertTrue(str_ends_with($transport->calls[0]['url'], '/sendMessage'), 'Missing sticker and failing diagnostics do not suppress the text.');
+    assertTrue(str_ends_with($transport->calls[1]['url'], '/setMessageReaction'), 'The text still gets its reaction attempt.');
+});
+
+$test('Telegram rejects line breaks in multipart credentials', static function (): void {
+    $http = new RetryingHttpClient(new QueueTransport([]), 1, 0);
+    assertThrows(InvalidArgumentException::class, static fn () => new TelegramService($http, 'test-token', "test-chat\r\ninjected"), 'Chat IDs cannot inject multipart headers.');
+});
+
+$test('Telegram removes a sent sticker when the operational text fails', static function (): void {
+    $transport = new QueueTransport([
+        new HttpResponse(200, '{"ok":true,"result":{"message_id":501}}'),
+        new HttpResponse(200, '{"ok":false}'),
+        new HttpResponse(200, '{"ok":true,"result":true}'),
+    ]);
+    $publisher = new TelegramEventPublisher(
+        new TelegramService(new RetryingHttpClient($transport, 1, 0), 'test-token', 'test-chat'),
+        dirname(__DIR__) . '/assets/telegram/stickers'
+    );
+    assertThrows(RuntimeException::class, static fn () => $publisher->publish('direct', '<b>Fixture</b>', []), 'Telegram API failure must not be treated as success.');
+    assertSameValue(3, count($transport->calls), 'Text failure triggers sticker cleanup, not a resend.');
+    assertTrue(str_ends_with($transport->calls[2]['url'], '/deleteMessage'), 'Orphan sticker is removed when possible.');
 });
 
 $test('Telegram notification gate suppresses duplicates and cooldown bursts', static function (): void {
