@@ -503,12 +503,12 @@ while ($running) {
                         continue;
                     }
                     if ($event['type'] === 'direct') {
-                        $totalWins = $dailyWinsForRound(new DateTimeImmutable($eventRound->settledAt));
+                        $totalWins = $dailyWinsForRound($eventRound->settledAt);
                         $publishCycleMessage('direct:' . $roundKey . ':' . $modeId, 'cycle_direct',
                             $telegramFormatter->corvoDirectWin($eventRound->number, $eventRound->columnNo, $totalWins),
                             'direct');
                     } elseif ($event['type'] === 'g1') {
-                        $totalWins = $dailyWinsForRound(new DateTimeImmutable($eventRound->settledAt));
+                        $totalWins = $dailyWinsForRound($eventRound->settledAt);
                         $publishCycleMessage('g1:' . $roundKey . ':' . $modeId, 'cycle_g1',
                             $telegramFormatter->corvoG1Win($eventRound->number, $eventRound->columnNo, $totalWins),
                             'g1');
@@ -516,7 +516,7 @@ while ($running) {
                         $publishCycleMessage('red:' . $roundKey . ':' . $modeId, 'cycle_red',
                             $telegramFormatter->corvoRed($eventRound->number, $eventRound->columnNo), 'red');
                     } elseif ($event['type'] === 'cycle_report') {
-                        $eventDate = (new DateTimeImmutable($eventRound->settledAt))
+                        $eventDate = ($eventRound->settledAt)
                             ->setTimezone(new DateTimeZone('America/Sao_Paulo'))->format('Y-m-d');
                         $period = (new DailyReportCalendar())->period($eventDate);
                         $dailySummary = (new DailyCycleSummary())->summarize(
