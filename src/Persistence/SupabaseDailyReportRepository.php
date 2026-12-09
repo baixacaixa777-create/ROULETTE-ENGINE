@@ -136,22 +136,22 @@ final class SupabaseDailyReportRepository
 
     public function claim(string $date): bool
     {
-        $rows = $this->decode($this->http->request('POST', $this->rest . 'rpc/corvo_claim_daily_report', $this->headers() + [
+        $confirmed = $this->decodeBoolean($this->http->request('POST', $this->rest . 'rpc/corvo_claim_daily_report', $this->headers() + [
             'Content-Type' => 'application/json',
         ], $this->encode(['p_table_id' => $this->tableId, 'p_report_date' => $date]))->body);
-        return ($rows[0] ?? false) === true;
+        return $confirmed;
     }
 
     public function finish(string $date, string $state): void
     {
-        $rows = $this->decode($this->http->request('POST', $this->rest . 'rpc/corvo_finish_daily_report', $this->headers() + [
+        $confirmed = $this->decodeBoolean($this->http->request('POST', $this->rest . 'rpc/corvo_finish_daily_report', $this->headers() + [
             'Content-Type' => 'application/json',
         ], $this->encode([
             'p_table_id' => $this->tableId,
             'p_report_date' => $date,
             'p_delivery_state' => $state,
         ]))->body);
-        if (($rows[0] ?? false) !== true) {
+        if (!$confirmed) {
             throw new RuntimeException('Daily report delivery state transition was not confirmed.');
         }
     }
@@ -192,6 +192,21 @@ final class SupabaseDailyReportRepository
         } catch (JsonException $e) {
             throw new RuntimeException('Could not encode daily report data.', 0, $e);
         }
+    }
+
+    private function decodeBoolean(string $body): bool
+    {
+        try {
+            $value = json_decode($body, true, 64, JSON_THROW_ON_ERROR);
+        } catch (JsonException $e) {
+            throw new RuntimeException('Invalid daily report RPC JSON.', 0, $e);
+        }
+
+        if (!is_bool($value)) {
+            throw new RuntimeException('Daily report RPC did not return a boolean.');
+        }
+
+        return $value;
     }
 
     private function decode(string $body): array

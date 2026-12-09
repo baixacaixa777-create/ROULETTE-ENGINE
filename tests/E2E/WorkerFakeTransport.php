@@ -249,14 +249,14 @@ final class WorkerFakeTransport implements HttpTransport
                         $report['delivery_state'] = 'SENDING';
                         $this->writeState($state);
                         unset($report);
-                        return $this->json(200, [true]);
+                        return $this->json(200, true);
                     }
                     unset($report);
-                    return $this->json(200, [false]);
+                    return $this->json(200, false);
                 }
             }
             unset($report);
-            return $this->json(200, [false]);
+            return $this->json(200, false);
         }
         if ($function === 'corvo_finish_daily_report') {
             foreach ($state['daily_cycle_reports'] as &$report) {
@@ -266,11 +266,11 @@ final class WorkerFakeTransport implements HttpTransport
                     $report['delivery_state'] = $payload['p_delivery_state'] ?? 'SENT';
                     $this->writeState($state);
                     unset($report);
-                    return $this->json(200, [true]);
+                    return $this->json(200, true);
                 }
             }
             unset($report);
-            return $this->json(200, [false]);
+            return $this->json(200, false);
         }
         throw new RuntimeException('Unexpected E2E RPC function.');
     }
