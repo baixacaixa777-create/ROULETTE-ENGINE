@@ -75,15 +75,30 @@ final class TelegramFormatter
 
     public function corvoCycleReport(array $state): string
     {
+        $daily = is_array($state['daily_counts'] ?? null) ? $state['daily_counts'] : [];
         $legacy = is_array($state['legacy_totals'] ?? null) ? $state['legacy_totals'] : [];
-        $winsDirect = max(0, (int) ($state['wins_direct'] ?? 0) - (int) ($legacy['wins_direct'] ?? 0));
-        $winsG1 = max(0, (int) ($state['wins_g1'] ?? 0) - (int) ($legacy['wins_g1'] ?? 0));
-        $losses = max(0, (int) ($state['losses'] ?? 0) - (int) ($legacy['losses'] ?? 0));
+        $winsDirect = array_key_exists('wins_direct', $daily)
+            ? max(0, (int) $daily['wins_direct'])
+            : max(0, (int) ($state['wins_direct'] ?? 0) - (int) ($legacy['wins_direct'] ?? 0));
+        $winsG1 = array_key_exists('wins_g1', $daily)
+            ? max(0, (int) $daily['wins_g1'])
+            : max(0, (int) ($state['wins_g1'] ?? 0) - (int) ($legacy['wins_g1'] ?? 0));
+        $losses = array_key_exists('losses', $daily)
+            ? max(0, (int) $daily['losses'])
+            : max(0, (int) ($state['losses'] ?? 0) - (int) ($legacy['losses'] ?? 0));
         $totalWins = $winsDirect + $winsG1;
+        $resolved = $totalWins + $losses;
+        $hitRate = $resolved === 0 ? 0.0 : ($totalWins / $resolved) * 100;
+        $winsRun = max(0, (int) ($state['red_streak_snapshot'] ?? $state['consecutive_wins'] ?? 0));
         return $this->frame(
-            '📊 <b>RELATÓRIO DO CICLO</b>',
-            '🏆 WINs acumulados: <b>' . $totalWins . '</b>' . "\n" .
-            '❌ REDs acumulados: <b>' . $losses . '</b>' . "\n\n" .
+            '❌ <b>RELATÓRIO APÓS RED</b>',
+            '🔥 WINs consecutivos: <b>' . $winsRun . '</b>' . "\n" .
+            '🏆 WINs acumulados no dia: <b>' . $totalWins . '</b>' . "\n" .
+            '✅ WIN DIRETO: <b>' . $winsDirect . '</b>' . "\n" .
+            '✅ WIN G1: <b>' . $winsG1 . '</b>' . "\n" .
+            '❌ REDs acumulados no dia: <b>' . $losses . '</b>' . "\n" .
+            '🎯 Assertividade: <b>' . number_format($hitRate, 2, ',', '.') . '%</b>' . "\n" .
+            '📋 Total de ciclos resolvidos: <b>' . $resolved . '</b>' . "\n\n" .
             '🔄 Iniciando novo ciclo...',
             self::SIMULATION_FOOTER
         );
@@ -175,7 +190,6 @@ final class TelegramFormatter
 
     public function partialPerformance(string $period, array $metrics): string
     {
-        self::assertDoubleMode((string) ($metrics['mode_id'] ?? ''));
         return $this->frame(
             '📊 <b>PARCIAL DE DESEMPENHO VIRTUAL</b>',
             '<b>Período:</b> ' . self::escape($period) . "\n" .
@@ -187,13 +201,19 @@ final class TelegramFormatter
 
     public function dailyReport(string $date, array $metrics): string
     {
-        self::assertDoubleMode((string) ($metrics['mode_id'] ?? ''));
+        $counts = is_array($metrics['counts'] ?? null) ? $metrics['counts'] : [];
+        $resolved = max(0, (int) ($metrics['resolved'] ?? 0));
+        $hitRate = $metrics['hit_rate'] ?? null;
         return $this->frame(
             '🗓️ <b>RELATÓRIO DIÁRIO</b>',
             '<b>Data:</b> ' . self::escape($date) . "\n" .
-            'Rodadas observadas: ' . (int) ($metrics['rounds'] ?? 0) . "\n" .
-            'Simulações: ' . (int) ($metrics['simulations'] ?? 0) . ' · tentativas: ' . (int) ($metrics['trials'] ?? 0) .
-            ' · perdas: ' . (int) ($metrics['losses'] ?? 0),
+            '✅ WIN DIRETO: ' . (int) ($counts['wins_direct'] ?? 0) . "\n" .
+            '✅ WIN G1: ' . (int) ($counts['wins_g1'] ?? 0) . "\n" .
+            '❌ REDs: ' . (int) ($counts['losses'] ?? 0) . "\n" .
+            '⚠️ Inconclusivos: ' . (int) ($counts['inconclusive'] ?? 0) . "\n" .
+            '📋 Ciclos resolvidos: ' . $resolved . "\n" .
+            '🎯 Assertividade: ' . ($hitRate === null ? 'N/D' : number_format((float) $hitRate * 100, 1, ',', '.') . '%') . "\n" .
+            '⏳ Pendências no fechamento: ' . count(is_array($metrics['pending_at_close'] ?? null) ? $metrics['pending_at_close'] : []),
             self::SIMULATION_FOOTER
         );
     }

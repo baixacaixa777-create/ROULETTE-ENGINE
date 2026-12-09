@@ -2,7 +2,7 @@
 
 ## Contexto do projeto
 
-ROULETTE-ENGINE é uma plataforma de pesquisa estatística e monitoramento da Immersive Roulette, com coleta observacional, análise exclusiva de colunas, backtesting cronológico, simulação virtual, relatórios Telegram opcionais e dashboard administrativo protegido. Preservar a infraestrutura operacional Render/Supabase e todas as alterações locais. O responsável autorizou exclusivamente as migrations 002/003 em production, incluindo waiver explícito do backup prévio; ambas foram aplicadas e validadas em 2026-12-06. Nenhuma outra alteração production está autorizada.
+ROULETTE-ENGINE é uma plataforma de pesquisa estatística e monitoramento da Immersive Roulette, com coleta observacional, análise exclusiva de colunas, backtesting cronológico, simulação virtual, relatórios Telegram opcionais e dashboard administrativo protegido. Preservar a infraestrutura operacional Render/Supabase e todas as alterações locais. O responsável autorizou as migrations necessárias à V3.1 em production, somente após validação de compatibilidade, integridade e segurança e aprovação dos gates funcionais essenciais. Essa autorização não permite outras alterações production fora do escopo V3.1; preservar dados e não alterar variáveis/secrets já configurados no Render.
 
 ## Decisões arquiteturais atuais
 
@@ -67,3 +67,17 @@ ROULETTE-ENGINE é uma plataforma de pesquisa estatística e monitoramento da Im
 - O worker continua carregando até 5.000 rodadas persistidas do Supabase. `validatedNextSelection()` mantém até 1.500 observações para o gate OOS e não reduz o mínimo de 200 tentativas nem os limites de confiança ajustados.
 - O dashboard analisa as últimas 50 rodadas, reportando frequências, alternâncias, permanências, transições e distribuição C1/C2/C3/zero; carrega o histórico persistido sem apagar registros.
 - `ANALYSIS_WINDOW_SIZE` em configurações antigas não controla a janela; usar `ANALYSIS_WINDOW`. Não alterar Blueprint, variáveis/secrets já configurados nem templates Telegram como parte dessa mudança.
+
+## Checklist cumulativo de release V3.1
+
+Concluir e validar todos os itens aplicáveis abaixo antes de migration production, commit, push ou deploy. A autorização de release não dispensa os gates nem autoriza expansão de escopo.
+
+- [ ] Silent Auto Recovery: retomar processamento sem mensagens técnicas no canal Telegram; backoff progressivo em falhas; ressincronizar automaticamente a fonte quando voltar; não fabricar resultados nem avançar checkpoint sem continuidade verificável; preservar pendências quando a continuidade não puder ser provada.
+- [ ] Integridade de recuperação: processar somente transições comprovadamente adjacentes no snapshot; registrar transições inconclusivas de forma idempotente; não contar como WIN/RED nem inventar resultado em lacunas; notificações não essenciais não podem bloquear recuperação.
+- [ ] Fechamento e relatório diário: persistir no Supabase, com idempotência e concorrência segura; fechar automaticamente às 00:00 em `America/Sao_Paulo`, inclusive datas vencidas durante indisponibilidade/restart; calcular estatísticas e pendências no limite local correto; não apagar nem reescrever histórico de rodadas/checkpoints.
+- [ ] Entrega diária Telegram: claim durável contra duplicidade; concluir estados `SENT`/`FAILED`/`UNKNOWN`; retry somente falha comprovada, sem reenviar resultado ambíguo nem claim abandonado que possa duplicar mensagem; nenhum aviso técnico no canal.
+- [ ] Primeiro marco V3.1: na primeira inicialização em produção, consolidar o histórico anterior como legado auditável e criar um marco único para a nova contagem diária, começando WINs e REDs em zero; identificar o período inicial como parcial; preservar integralmente todos os resultados anteriores ao marco. Não executar essa inicialização mais de uma vez.
+- [ ] Relatório após cada RED: capturar a sequência de WINs antes do reset do ciclo e informar WINs consecutivos, WINs acumulados no dia, `WIN DIRETO`, `WIN G1`, REDs acumulados no dia, assertividade e total de ciclos resolvidos; manter os contadores coerentes com o marco V3.1.
+- [ ] Cobertura/validação essencial: testes automatizados e integração isolada com PostgreSQL local, relógio controlado e API/Supabase/Telegram simulados; comprovar fechamento na virada e fuso, estatísticas, reset diário sem perda de histórico, recuperação/backoff/ressincronização, idempotência, retry seguro e execução do `collector-worker.php` original. Rodar testes PHP 8.3, lint, migration/RPC isolada, Docker build e smoke HTTP (`GET`/`HEAD /health`, `/status` e rotas protegidas quando aplicável); declarar limitações sem alegar validação não executada.
+- [ ] Compatibilidade e segurança: revisar migration contra esquema existente, transações, constraints, índices, grants/RLS e preservação de dados; confirmar que payloads de jogadores e credenciais não são persistidos, registrados ou expostos; não alterar secrets/configuração Render nem o Blueprint.
+- [ ] Release condicionada: somente após aprovação dos gates, aplicar exclusivamente migrations necessárias à V3.1, verificar resultado/saúde e então realizar commit, push para `main` e deploy Render; confirmar saúde pós-deploy. Não alterar o Adaptive Engine, não apagar dados, não iniciar V4 e não ampliar escopo.

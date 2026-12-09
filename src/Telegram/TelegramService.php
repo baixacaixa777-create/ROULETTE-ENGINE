@@ -137,6 +137,12 @@ final class TelegramService
 
     private function url(string $method): string
     {
+        if (getenv('COLLECTOR_E2E_MODE') === '1') {
+            $e2eUrl = getenv('COLLECTOR_E2E_TELEGRAM_URL');
+            if (is_string($e2eUrl) && $e2eUrl !== '') {
+                return rtrim($e2eUrl, '/') . '/' . $method;
+            }
+        }
         return 'https://api.telegram.org/bot' . rawurlencode($this->botToken) . '/' . $method;
     }
 

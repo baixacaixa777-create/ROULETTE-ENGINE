@@ -11,6 +11,8 @@ use RouletteEngine\Infrastructure\Http\RetryingHttpClient;
 use RouletteEngine\Infrastructure\Http\StreamHttpTransport;
 use RouletteEngine\Persistence\SupabaseRoundRepository;
 use RouletteEngine\Persistence\SupabaseSimulationRepository;
+use RouletteEngine\Persistence\SupabaseCycleStateRepository;
+use RouletteEngine\Persistence\SupabaseDailyReportRepository;
 use RouletteEngine\Roulette\Domain\RoundParser;
 use RouletteEngine\Roulette\Source\EvolutionRoundsClient;
 use RouletteEngine\Support\Logger;
@@ -41,6 +43,9 @@ if ($path === '/status') {
 if ($path === '/admin' || $path === '/admin/research') {
     $repository = null;
     $simulationRepository = null;
+    $cycleRepository = null;
+    $dailyReportRepository = null;
+    $dailyReportRepository = null;
     $source = null;
     $supabaseUrl = getenv('SUPABASE_URL') ?: '';
     $supabaseKey = getenv('SUPABASE_SERVICE_ROLE_KEY') ?: '';
@@ -70,9 +75,30 @@ if ($path === '/admin' || $path === '/admin/research') {
                 $supabaseUrl,
                 $supabaseKey,
             );
+            $cycleRepository = new SupabaseCycleStateRepository(
+                new RetryingHttpClient(new StreamHttpTransport($timeout)),
+                $supabaseUrl,
+                $supabaseKey,
+                $tableId,
+            );
+            $dailyReportRepository = new SupabaseDailyReportRepository(
+                new RetryingHttpClient(new StreamHttpTransport($timeout)),
+                $supabaseUrl,
+                $supabaseKey,
+                $tableId,
+            );
+            $dailyReportRepository = new SupabaseDailyReportRepository(
+                new RetryingHttpClient(new StreamHttpTransport($timeout)),
+                $supabaseUrl,
+                $supabaseKey,
+                $tableId,
+            );
         } catch (Throwable) {
             $repository = null;
             $simulationRepository = null;
+            $cycleRepository = null;
+            $dailyReportRepository = null;
+            $dailyReportRepository = null;
         }
     }
     $admin = new AdminDashboardController(
@@ -80,7 +106,9 @@ if ($path === '/admin' || $path === '/admin/research') {
         $repository,
         $simulationRepository,
         $source,
-        $tableId
+        $tableId,
+        $cycleRepository,
+        $dailyReportRepository,
     );
     if ($path === '/admin/research') {
         if ($method !== 'POST') {

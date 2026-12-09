@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 $files = [
     'Support/Logger.php',
+    'Support/DailyReportCalendar.php',
+    'Roulette/Statistics/DailyCycleSummary.php',
     'Http/Response.php',
     'Http/HealthController.php',
     'Http/AdminDashboardController.php',
@@ -35,11 +37,14 @@ $files = [
     'Persistence/SupabaseSimulationRepository.php',
     'Persistence/SupabaseDeliveryLedger.php',
     'Persistence/SupabaseCycleStateRepository.php',
+    'Persistence/SupabaseDailyReportRepository.php',
     'Telegram/TelegramFormatter.php',
     'Telegram/TelegramNotificationGate.php',
     'Telegram/TelegramService.php',
     'Telegram/TelegramEventPublisher.php',
+    'Telegram/DeliveryState.php',
     'Collector/CollectionReport.php',
+    'Collector/RecoveryIntegrity.php',
     'Collector/RoundMonitor.php',
     'Collector/RoundCollector.php',
     'Support/CollectorConfig.php',
@@ -47,4 +52,8 @@ $files = [
 
 foreach ($files as $file) {
     require_once __DIR__ . '/' . $file;
+}
+
+if (getenv('COLLECTOR_E2E_MODE') === '1') {
+    require_once dirname(__DIR__) . '/tests/E2E/WorkerFakeTransport.php';
 }

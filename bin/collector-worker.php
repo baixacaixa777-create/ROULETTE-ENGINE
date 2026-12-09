@@ -10,7 +10,11 @@ use RouletteEngine\Infrastructure\Http\RetryingHttpClient;
 use RouletteEngine\Infrastructure\Http\StreamHttpTransport;
 use RouletteEngine\Persistence\SupabaseRoundRepository;
 use RouletteEngine\Persistence\SupabaseDeliveryLedger;
+use RouletteEngine\Persistence\SupabaseDailyReportRepository;
 use RouletteEngine\Persistence\SupabaseCycleStateRepository;
+use RouletteEngine\Roulette\Statistics\DailyCycleSummary;
+use RouletteEngine\Support\DailyReportCalendar;
+use RouletteEngine\Telegram\DeliveryState;
 use RouletteEngine\Roulette\Domain\Round;
 use RouletteEngine\Roulette\Domain\RoundParser;
 use RouletteEngine\Roulette\Statistics\ColumnEngine;
@@ -23,6 +27,32 @@ use RouletteEngine\Telegram\TelegramFormatter;
 use RouletteEngine\Telegram\TelegramNotificationGate;
 use RouletteEngine\Telegram\TelegramService;
 use RouletteEngine\Telegram\TelegramEventPublisher;
+
+$e2eMode = getenv('COLLECTOR_E2E_MODE') === '1';
+if ($e2eMode) {
+    $e2eBootstrap = getenv('COLLECTOR_E2E_BOOTSTRAP');
+    if (!is_string($e2eBootstrap) || $e2eBootstrap === '' || !is_file($e2eBootstrap)) {
+        fwrite(STDERR, "E2E mode requires an existing COLLECTOR_E2E_BOOTSTRAP file.\n");
+        exit(2);
+    }
+    require_once $e2eBootstrap;
+}
+$clock = static function (): DateTimeImmutable {
+    if (getenv('COLLECTOR_E2E_MODE') === '1') {
+        $directory = getenv('COLLECTOR_E2E_DIR');
+        $configuredClockPath = getenv('COLLECTOR_E2E_CLOCK_FILE');
+        $clockPath = is_string($configuredClockPath) && $configuredClockPath !== ''
+            ? $configuredClockPath
+            : (is_string($directory) && $directory !== '' ? $directory . DIRECTORY_SEPARATOR . 'clock.txt' : '');
+        $value = $clockPath !== '' && is_file($clockPath) ? file_get_contents($clockPath) : false;
+        $value = is_string($value) && trim($value) !== '' ? $value : getenv('COLLECTOR_E2E_NOW');
+        if (!is_string($value) || trim($value) === '') {
+            throw new RuntimeException('E2E clock requires COLLECTOR_E2E_NOW.');
+        }
+        return new DateTimeImmutable($value, new DateTimeZone('America/Sao_Paulo'));
+    }
+    return new DateTimeImmutable('now', new DateTimeZone('America/Sao_Paulo'));
+};
 
 $running = true;
 
@@ -54,8 +84,11 @@ if ($config === null || !$config->enabled) {
     exit(0);
 }
 
+$transport = $e2eMode
+    ? new RouletteEngine\Tests\E2E\WorkerFakeTransport()
+    : new StreamHttpTransport($config->timeoutSeconds);
 $httpClient = new RetryingHttpClient(
-    new StreamHttpTransport($config->timeoutSeconds),
+    $transport,
     maxAttempts: 3,
     baseDelayMilliseconds: 500
 );
@@ -82,18 +115,27 @@ $cycleStateRepository = new SupabaseCycleStateRepository(
     $config->serviceRoleKey,
     $config->tableId
 );
+        $dailyReportRepository = new SupabaseDailyReportRepository(
+    $httpClient,
+    $config->supabaseUrl,
+    $config->serviceRoleKey,
+    $config->tableId
+);
 $operationalCycle = new OperationalCycle();
 $collector = new RoundCollector(
     $source,
     $repository,
     $config->tableId,
     $config->staleAfterSeconds,
-    $config->gapThresholdSeconds
+    $config->gapThresholdSeconds,
+    $clock
 );
 $pollIntervalSeconds = min($config->intervalSeconds, 5);
 $telegram = null;
 $telegramFormatter = null;
 $telegramEventPublisher = null;
+$telegramHttpClient = $httpClient;
+$dailyTelegramHttpClient = new RetryingHttpClient($transport, maxAttempts: 1, baseDelayMilliseconds: 0);
 $telegramGate = new TelegramNotificationGate();
 $deploymentAnnouncementAttempted = false;
 $lastAdaptiveSourceId = null;
@@ -116,8 +158,9 @@ if (!$telegramIntervalValid) {
 } elseif (in_array($telegramEnabled, ['true', '1', 'yes'], true)) {
     $token = trim(getenv('TELEGRAM_BOT_TOKEN') ?: '');
     $chatId = trim(getenv('TELEGRAM_CHAT_ID') ?: '');
-    if ($token !== '' && $chatId !== '') {
-        $telegram = new TelegramService($httpClient, $token, $chatId);
+        if (($token !== '' && $chatId !== '') || ($e2eMode && getenv('TELEGRAM_REPORTS_ENABLED') === 'true')) {
+        // Daily sends are non-idempotent and must never be retried after an ambiguous response.
+        $telegram = new TelegramService($dailyTelegramHttpClient, $token, $chatId);
         try {
             $telegramFormatter = new TelegramFormatter(
                 trim(getenv('TELEGRAM_STATISTICS_URL') ?: ''),
@@ -125,7 +168,7 @@ if (!$telegramIntervalValid) {
             );
             // Event sends are non-idempotent: do not retry ambiguous requests.
             $eventHttpClient = new RetryingHttpClient(
-                new StreamHttpTransport(min($config->timeoutSeconds, 5)),
+                $transport,
                 maxAttempts: 1,
                 baseDelayMilliseconds: 0
             );
@@ -173,26 +216,6 @@ $telegramErrorContext = static function (Throwable $exception): array {
     return $context;
 };
 
-$publishUnavailableNotice = static function (string $eventKey, string $sourceName) use (
-    &$telegramEventPublisher,
-    $deliveryLedger,
-    $telegramErrorContext
-): void {
-    if ($telegramEventPublisher === null) {
-        return;
-    }
-    try {
-        $claimKey = 'notice:' . $eventKey;
-        if ($deliveryLedger->claim($claimKey, 'api_unavailable', ['source' => $sourceName])) {
-            $telegramEventPublisher->publishSourceUnavailable(
-                dirname(__DIR__) . '/assets/telegram/notices/source-unavailable.png'
-            );
-        }
-    } catch (Throwable $telegramException) {
-        Logger::log('error', 'Telegram source-status notice failed', $telegramErrorContext($telegramException));
-    }
-};
-
 $publishCycleMessage = static function (
     string $eventKey,
     string $eventType,
@@ -226,12 +249,12 @@ $publishCycleMessage = static function (
     }
 };
 
-$sourceStillCurrent = static function (Round $base) use ($source, $config): bool {
+$sourceStillCurrent = static function (Round $base) use ($source, $config, $clock): bool {
     $observed = $source->fetch();
     $latest = $observed === [] ? null : $observed[array_key_last($observed)];
     return $latest instanceof Round
         && $latest->roundId === $base->roundId
-        && max(0, time() - $latest->settledAt->getTimestamp()) <= $config->staleAfterSeconds;
+        && max(0, $clock()->getTimestamp() - $latest->settledAt->getTimestamp()) <= $config->staleAfterSeconds;
 };
 
 Logger::log('info', 'Collector worker started', [
@@ -258,8 +281,65 @@ if ($deploymentId === '' || preg_match('/\A[a-fA-F0-9]{7,64}\z/', $deploymentId)
     $deploymentId = substr(hash('sha256', json_encode($files, JSON_THROW_ON_ERROR)), 0, 32);
 }
 
+$retryDelaySeconds = $pollIntervalSeconds;
 while ($running) {
+    $cycleHealthy = false;
     try {
+        // Daily close is deliberately before source collection: roleta API downtime
+        // must not prevent yesterday's durable operational checkpoints being closed.
+        $calendar = new DailyReportCalendar();
+        $now = $clock();
+        $closeDates = $calendar->missingDates($dailyReportRepository->closedDates(), $now);
+        foreach ($closeDates as $closeDate) {
+            $period = $calendar->period($closeDate);
+            $states = $cycleStateRepository->checkpoints($period['start']->format(DATE_ATOM), $period['end']->format(DATE_ATOM));
+            $summary = (new DailyCycleSummary())->summarize($closeDate, $states);
+            // If no rounds were processed in the local day, preserve any pending cycle
+            // state carried from before the window (do not fabricate counts).
+            if ($states === []) {
+                $before = $cycleStateRepository->checkpoints(
+                    '1970-01-01T00:00:00+00:00',
+                    $period['start']->format(DATE_ATOM)
+                );
+                $carry = $before === [] ? null : $before[array_key_last($before)];
+
+                if (is_array($carry) && is_array($carry['pending'] ?? null)) {
+                    $summary['pending_at_close'] = $carry['pending'];
+                }
+            }
+            $dailyReportRepository->close($closeDate, $summary);
+        }
+        if ($telegram !== null && $telegramFormatter !== null) {
+            try {
+                foreach ($dailyReportRepository->reportsNeedingDelivery() as $dailyReport) {
+                    $date = $dailyReport['date'];
+                    if (!$dailyReportRepository->claim($date)) {
+                        continue;
+                    }
+                    $state = DeliveryState::transition(DeliveryState::PENDING, DeliveryState::SENDING);
+                    try {
+                        $telegram->publishHtml($telegramFormatter->dailyReport($date, $dailyReport['summary']));
+                        if ($e2eMode) {
+                            $outbox = getenv('COLLECTOR_E2E_DIR') . DIRECTORY_SEPARATOR . 'telegram-outbox.jsonl';
+                            $deliveries = is_file($outbox) ? file($outbox, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) : [];
+                            if (count($deliveries) === 0) {
+                                throw new RuntimeException('Telegram transport returned without recording the simulated delivery.');
+                            }
+                        }
+                        $dailyReportRepository->finish($date, DeliveryState::SENT);
+                    } catch (Throwable $deliveryError) {
+                        Logger::log('error', 'Daily report Telegram delivery failed', ['report_date' => $date] + $telegramErrorContext($deliveryError));
+                        try {
+                            $dailyReportRepository->finish($date, DeliveryState::UNKNOWN);
+                        } catch (Throwable $finishError) {
+                            Logger::log('error', 'Daily report delivery state could not be finalized', ['report_date' => $date] + $telegramErrorContext($finishError));
+                        }
+                    }
+                }
+            } catch (Throwable $dailyDeliveryError) {
+                Logger::log('error', 'Daily report delivery pass failed; collection will continue', $telegramErrorContext($dailyDeliveryError));
+            }
+        }
         $report = $collector->collectOnce();
         $context = [
             'fetched_count' => $report->fetchedCount,
@@ -286,11 +366,6 @@ while ($running) {
             : null;
         if ($report->stale) {
             Logger::log('warning', 'Research and Telegram result publication suspended because source data is stale');
-            $bucket = intdiv(time(), 900);
-            $publishUnavailableNotice(
-                'source-stale:' . $config->tableId . ':' . $bucket,
-                'roleta'
-            );
         }
 
         $observedLatestId = $researchReady
@@ -299,20 +374,41 @@ while ($running) {
         if ($researchReady && $observedLatestId !== $lastAdaptiveSourceId) {
             $history = $repository->latestRounds($config->tableId, 5000);
             $cycleState = $cycleStateRepository->latest() ?? OperationalCycle::empty();
+            $milestone = OperationalCycle::applyInitialMilestone(
+                $cycleState,
+                (new DateTimeImmutable('now', new DateTimeZone('UTC')))->format(DateTimeImmutable::ATOM),
+                $deploymentId !== '' ? $deploymentId : null
+            );
+            if (($milestone['applied'] ?? false) === true) {
+                $cycleState = $cycleStateRepository->persistMilestone($milestone['state']);
+                Logger::log('info', 'V3.1 milestone applied; daily counters start at zero', [
+                    'table_id' => $config->tableId,
+                    'boundary_round_id' => $cycleState['last_processed_round_id'] ?? null,
+                    'boundary_settled_at' => $cycleState['last_settled_at'] ?? null,
+                ]);
+            } else {
+                $cycleState = $milestone['state'];
+            }
             $strategyLab = new StrategyLab(analysisWindowSize: 50);
 
             if ($telegram !== null && $telegramFormatter !== null && !$deploymentAnnouncementAttempted
                 && preg_match('/\A[a-fA-F0-9]{7,64}\z/', $deploymentId) === 1) {
-                $deploymentClaimKey = 'deployment-ready:' . strtolower($deploymentId);
-                if ($deliveryLedger->claim($deploymentClaimKey, 'deployment_ready', [
-                    'deployment_id' => strtolower($deploymentId),
-                    'table_id' => $config->tableId,
-                    'sample_size' => $observedAnalysis['sample_size'],
-                ])) {
-                    $telegram->publishHtml($telegramFormatter->deploymentReady(), $telegramFormatter->inlineKeyboard());
-                    Logger::log('info', 'Deployment-ready Telegram announcement published');
+                try {
+                    $deploymentClaimKey = 'deployment-ready:' . strtolower($deploymentId);
+                    if ($deliveryLedger->claim($deploymentClaimKey, 'deployment_ready', [
+                        'deployment_id' => strtolower($deploymentId),
+                        'table_id' => $config->tableId,
+                        'sample_size' => $observedAnalysis['sample_size'],
+                    ])) {
+                        $telegram->publishHtml($telegramFormatter->deploymentReady(), $telegramFormatter->inlineKeyboard());
+                        Logger::log('info', 'Deployment-ready Telegram announcement published');
+                    }
+                    $deploymentAnnouncementAttempted = true;
+                } catch (Throwable $exception) {
+                    // A nonessential notification must not prevent cycle recovery.
+                    // The durable claim still prevents repeating an ambiguous send.
+                    Logger::log('warning', 'Deployment-ready Telegram announcement failed', $telegramErrorContext($exception));
                 }
-                $deploymentAnnouncementAttempted = true;
             }
 
             if ($history === []) {
@@ -352,13 +448,19 @@ while ($running) {
                 ]);
             }
             foreach ($processIndices as $position => $index) {
+                \RouletteEngine\Collector\RecoveryIntegrity::requirePendingContinuity($cycleState, true);
                 $round = $history[$index];
                 $isLatest = $index === array_key_last($history);
                 $lastSettledAt = $cycleState['last_settled_at'] ?? null;
-                $gapDetected = (!$cursorFound && $position === 0)
-                    || (is_string($lastSettledAt)
-                        && ($round->settledAt->getTimestamp() - (new DateTimeImmutable($lastSettledAt))->getTimestamp())
-                            > max($config->gapThresholdSeconds, $config->staleAfterSeconds));
+                $gapDetected = $cursorId !== null
+                    && (!$cursorFound && $position === 0
+                        || !is_string($lastSettledAt)
+                        || !\RouletteEngine\Collector\RecoveryIntegrity::consecutiveInSnapshot(
+                            $report->observedRounds,
+                            $cursorId,
+                            new DateTimeImmutable($lastSettledAt),
+                            $round,
+                        ));
                 $selection = null;
                 if ($isLatest && !$gapDetected) {
                     $selection = $strategyLab->adaptiveSelection(array_slice($history, 0, $index + 1));
@@ -367,11 +469,22 @@ while ($running) {
                         $selection = null;
                     }
                 }
-                $transition = $operationalCycle->advance($cycleState, $round, $selection, $gapDetected);
+                $transition = \RouletteEngine\Collector\RecoveryIntegrity::recordInconclusive(
+                    $operationalCycle->advance($cycleState, $round, $selection, $gapDetected)
+                );
                 $cycleState = $cycleStateRepository->append($round->roundId, $transition['state'], $round->settledAt);
-                $legacyTotals = is_array($cycleState['legacy_totals'] ?? null) ? $cycleState['legacy_totals'] : [];
-                $totalWins = max(0, (int) ($cycleState['wins_direct'] ?? 0) - (int) ($legacyTotals['wins_direct'] ?? 0))
-                    + max(0, (int) ($cycleState['wins_g1'] ?? 0) - (int) ($legacyTotals['wins_g1'] ?? 0));
+                $cursorId = $cycleState['last_processed_round_id'] ?? null;
+
+                $dailyWinsForRound = static function (DateTimeImmutable $settledAt) use ($cycleStateRepository): int {
+                    $eventDate = $settledAt->setTimezone(new DateTimeZone('America/Sao_Paulo'))->format('Y-m-d');
+                    $period = (new DailyReportCalendar())->period($eventDate);
+                    $summary = (new DailyCycleSummary())->summarize(
+                        $eventDate,
+                        $cycleStateRepository->checkpoints($period['start']->format(DATE_ATOM), $period['end']->format(DATE_ATOM))
+                    );
+                    $counts = is_array($summary['counts'] ?? null) ? $summary['counts'] : [];
+                    return max(0, (int) ($counts['wins_direct'] ?? 0)) + max(0, (int) ($counts['wins_g1'] ?? 0));
+                };
 
                 foreach ($transition['events'] as $event) {
                     $eventRound = $event['round'] ?? $round;
@@ -390,10 +503,12 @@ while ($running) {
                         continue;
                     }
                     if ($event['type'] === 'direct') {
+                        $totalWins = $dailyWinsForRound(new DateTimeImmutable($eventRound->settledAt));
                         $publishCycleMessage('direct:' . $roundKey . ':' . $modeId, 'cycle_direct',
                             $telegramFormatter->corvoDirectWin($eventRound->number, $eventRound->columnNo, $totalWins),
                             'direct');
                     } elseif ($event['type'] === 'g1') {
+                        $totalWins = $dailyWinsForRound(new DateTimeImmutable($eventRound->settledAt));
                         $publishCycleMessage('g1:' . $roundKey . ':' . $modeId, 'cycle_g1',
                             $telegramFormatter->corvoG1Win($eventRound->number, $eventRound->columnNo, $totalWins),
                             'g1');
@@ -401,8 +516,19 @@ while ($running) {
                         $publishCycleMessage('red:' . $roundKey . ':' . $modeId, 'cycle_red',
                             $telegramFormatter->corvoRed($eventRound->number, $eventRound->columnNo), 'red');
                     } elseif ($event['type'] === 'cycle_report') {
+                        $eventDate = (new DateTimeImmutable($eventRound->settledAt))
+                            ->setTimezone(new DateTimeZone('America/Sao_Paulo'))->format('Y-m-d');
+                        $period = (new DailyReportCalendar())->period($eventDate);
+                        $dailySummary = (new DailyCycleSummary())->summarize(
+                            $eventDate,
+                            $cycleStateRepository->checkpoints($period['start']->format(DATE_ATOM), $period['end']->format(DATE_ATOM))
+                        );
                         $publishCycleMessage('report:' . $roundKey, 'cycle_report',
-                            $telegramFormatter->corvoCycleReport($cycleState), 'cycle_report');
+                            $telegramFormatter->corvoCycleReport($cycleState + [
+                                'daily_counts' => $dailySummary['counts'],
+                                'daily_resolved' => $dailySummary['resolved'],
+                                'red_streak_snapshot' => $event['red_streak_snapshot'] ?? 0,
+                            ]), 'cycle_report');
                     } elseif ($event['type'] === 'projection'
                         && array_keys($event['pending']['modes'] ?? []) === ['modo_duplo']
                         && $sourceStillCurrent($eventRound)) {
@@ -427,20 +553,35 @@ while ($running) {
             // stays unchanged, so the next poll can recover a missed checkpoint.
             $lastAdaptiveSourceId = $sourceLatest->roundId;
         }
+        $cycleHealthy = $researchReady;
     } catch (Throwable $exception) {
+        if ($e2eMode && !$exception instanceof HttpException) {
+            throw $exception;
+        }
         $context = $telegramErrorContext($exception);
         if (property_exists($exception, 'statusCode')) {
             $context['http_status'] = $exception->statusCode;
         }
         Logger::log('error', 'Collector cycle failed; no synthetic results were generated', $context);
-        $failureFingerprint = hash('sha256', get_class($exception) . '|' . ($context['http_status'] ?? ''));
-        $publishUnavailableNotice(
-            'collector-error:' . $config->tableId . ':' . $failureFingerprint . ':' . intdiv(time(), 900),
-            'roleta'
-        );
+        $cycleHealthy = false;
     }
 
-    for ($second = 0; $second < $pollIntervalSeconds && $running; $second++) {
+    $retryDelaySeconds = $cycleHealthy
+        ? $pollIntervalSeconds
+        : min(300, max($pollIntervalSeconds, $retryDelaySeconds * 2));
+    if ($e2eMode) {
+        $stopAfterCycles = filter_var(getenv('COLLECTOR_E2E_STOP_AFTER_CYCLES'), FILTER_VALIDATE_INT);
+        $completedCycles = (int) (getenv('COLLECTOR_E2E_COMPLETED_CYCLES') ?: 0) + 1;
+        if ($stopAfterCycles === false || $stopAfterCycles < 1) {
+            throw new RuntimeException('E2E mode requires COLLECTOR_E2E_STOP_AFTER_CYCLES >= 1.');
+        }
+        putenv('COLLECTOR_E2E_COMPLETED_CYCLES=' . $completedCycles);
+        if ($completedCycles >= $stopAfterCycles) {
+            $running = false;
+        }
+        continue;
+    }
+    for ($second = 0; $second < $retryDelaySeconds && $running; $second++) {
         sleep(1);
     }
 }

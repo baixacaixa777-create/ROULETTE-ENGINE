@@ -72,6 +72,13 @@ final class OperationalCycle
                 ];
                 $state['pending'] = null;
                 $pending = null;
+                // A prior streak cannot be carried across an outcome whose
+                // continuity is unknown; do not count the unknown as a loss.
+                $state['mode_totals']['modo_duplo']['streak'] = 0;
+                $state['wins_direct'] = $state['mode_totals']['modo_duplo']['wins_direct'];
+                $state['wins_g1'] = $state['mode_totals']['modo_duplo']['wins_g1'];
+                $state['losses'] = $state['mode_totals']['modo_duplo']['losses'];
+                $state['streak'] = 0;
             }
         }
 
@@ -111,10 +118,11 @@ final class OperationalCycle
                     $pending['modes'][$modeId]['stage'] = 'resolved';
                     $events[] = ['type' => 'g1'] + $event + ['streak' => $totals['streak']];
                 } else {
+                    $streakBeforeRed = (int) $totals['streak'];
                     $totals['losses']++;
                     $totals['streak'] = 0;
                     $pending['modes'][$modeId]['stage'] = 'resolved';
-                    $events[] = ['type' => 'red'] + $event;
+                    $events[] = ['type' => 'red', 'red_streak_snapshot' => $streakBeforeRed] + $event;
                 }
                 unset($totals);
             }
@@ -125,7 +133,9 @@ final class OperationalCycle
             if ($stillPending === []) {
                 $state['pending'] = null;
                 if (in_array('red', array_column($events, 'type'), true)) {
-                    $events[] = ['type' => 'cycle_report', 'round' => $round];
+                    $red = array_values(array_filter($events, static fn (array $event): bool => $event['type'] === 'red'))[0] ?? [];
+                    $events[] = ['type' => 'cycle_report', 'round' => $round,
+                        'red_streak_snapshot' => (int) ($red['red_streak_snapshot'] ?? 0)];
                 }
             } else {
                 $pending['stage'] = 'awaiting_g1';
@@ -276,7 +286,67 @@ final class OperationalCycle
             'cooldown_rounds' => 0,
             'mode_totals' => [],
             'legacy_totals' => null,
+            'v31_milestone' => null,
         ];
+    }
+
+    /**
+     * Apply the one-time V3.1 baseline milestone.
+     * Preserves cursor/history position and pending hypothesis, but resets counters to zero
+     * and snapshots previous totals as auditable legacy. Idempotent.
+     *
+     * @param array<string,mixed> $state
+     * @return array{state:array<string,mixed>,applied:bool}
+     */
+    public static function applyInitialMilestone(array $state, string $appliedAt, ?string $deploymentId = null): array
+    {
+        $state = self::normalize($state);
+        if (is_array($state['v31_milestone'] ?? null)) {
+            return ['state' => $state, 'applied' => false];
+        }
+
+        $legacy = [
+            'wins_direct' => (int) $state['wins_direct'],
+            'wins_g1' => (int) $state['wins_g1'],
+            'losses' => (int) $state['losses'],
+            'streak' => (int) $state['streak'],
+            'captured_at' => $appliedAt,
+            'verification' => 'legacy_totals_consolidated_at_v31_milestone',
+        ];
+
+        // Preserve legacy only as an audit marker. Active counters start at zero from the
+        // milestone onward so V3.1 daily/cycle reports reflect only the new window.
+        // No double subtraction: legacy lives only in legacy_totals; active counters/mode_totals are zeroed.
+        $state['legacy_totals'] = $legacy;
+        $state['wins_direct'] = 0;
+        $state['wins_g1'] = 0;
+        $state['losses'] = 0;
+        $state['streak'] = 0;
+        $state['mode_totals']['modo_duplo'] = [
+            'wins_direct' => 0,
+            'wins_g1' => 0,
+            'direct_losses' => 0,
+            'losses' => 0,
+            'streak' => 0,
+            'stake_units' => 0,
+            'net_units' => 0,
+            'financial_totals_scope' => 'since_v31_milestone',
+        ];
+        $state['v31_milestone'] = [
+            'version' => 'v3.1',
+            'applied_at' => $appliedAt,
+            'deployment_id' => $deploymentId,
+            'scope' => 'daily_counters_since_milestone',
+            'history_preserved' => true,
+            'partial_initial_period' => true,
+            'counts_reset_to_zero' => true,
+        ];
+        $state['last_events'] = array_values(array_merge(
+            is_array($state['last_events'] ?? null) ? $state['last_events'] : [],
+            [['type' => 'v31_milestone_applied', 'applied_at' => $appliedAt]]
+        ));
+
+        return ['state' => $state, 'applied' => true];
     }
 
     private static function normalize(array $state): array
@@ -300,7 +370,7 @@ final class OperationalCycle
             'wins_direct' => 0, 'wins_g1' => 0, 'direct_losses' => 0,
             'losses' => 0, 'streak' => 0, 'stake_units' => 0, 'net_units' => 0,
             'financial_totals_scope' => $state['legacy_totals'] === null
-                ? 'all_recorded' : 'since_adaptive_upgrade',
+                ? 'all_recorded' : 'since_v31_milestone',
         ];
         if (!isset($state['mode_totals']['modo_duplo'])) {
             foreach (['wins_direct', 'wins_g1', 'losses'] as $key) {

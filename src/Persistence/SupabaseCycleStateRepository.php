@@ -60,6 +60,107 @@ final class SupabaseCycleStateRepository
     }
 
     /**
+     * Persists the V3.1 initial milestone once. The deterministic simulation_id
+     * makes the insert idempotent; the row is a normal cycle-state snapshot so
+     * latest() returns it and future appends carry the milestone forward.
+     *
+     * @param array<string,mixed> $state
+     * @return array<string,mixed>
+     */
+    public function persistMilestone(array $state): array
+    {
+        $simulationId = hash('sha256', 'corvo-v31-milestone:' . $this->tableId);
+        $row = [[
+            'simulation_id' => $simulationId,
+            'table_id' => $this->tableId,
+            'created_at' => (new DateTimeImmutable('now', new DateTimeZone('UTC')))->format('Y-m-d\TH:i:s.u\Z'),
+            'mode' => 'virtual_only',
+            'records' => [],
+            'metrics' => [
+                'evaluation_type' => 'corvo_operational_cycle',
+                'milestone' => 'v31_initial',
+                'state' => $state,
+            ],
+        ]];
+        try {
+            $body = json_encode($row, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        } catch (JsonException $exception) {
+            throw new RuntimeException('Could not encode V3.1 milestone state.', 0, $exception);
+        }
+        $query = http_build_query(['on_conflict' => 'simulation_id'], '', '&', PHP_QUERY_RFC3986);
+        $response = $this->http->request('POST', $this->endpoint . '?' . $query, $this->headers() + [
+            'Content-Type' => 'application/json',
+            'Prefer' => 'resolution=ignore-duplicates,return=representation',
+        ], $body);
+        try {
+            $inserted = json_decode($response->body, true, 32, JSON_THROW_ON_ERROR);
+        } catch (JsonException $exception) {
+            throw new RuntimeException('Supabase returned invalid V3.1 milestone confirmation.', 0, $exception);
+        }
+        // Ignore-duplicates returns empty when the milestone already exists; both outcomes are safe.
+        if (!is_array($inserted)) {
+            throw new RuntimeException('Supabase returned an unexpected V3.1 milestone response.');
+        }
+        return $state;
+    }
+
+    /** @return list<array<string,mixed>> */
+    public function checkpoints(string $fromUtc, string $toUtc): array
+    {
+        $query = http_build_query([
+            'select' => 'metrics,created_at',
+            'table_id' => 'eq.' . $this->tableId,
+            'mode' => 'eq.virtual_only',
+            'metrics->>evaluation_type' => 'eq.corvo_operational_cycle',
+            'order' => 'created_at.asc,simulation_id.asc',
+            'limit' => '10000',
+        ], '', '&', PHP_QUERY_RFC3986)
+            . '&metrics-%3E%3Ebased_on_settled_at=gte.' . rawurlencode($fromUtc)
+            . '&metrics-%3E%3Ebased_on_settled_at=lt.' . rawurlencode($toUtc);
+        $response = $this->http->request('GET', $this->endpoint . '?' . $query, $this->headers());
+        try {
+            $rows = json_decode($response->body, true, 512, JSON_THROW_ON_ERROR);
+        } catch (JsonException $e) {
+            throw new RuntimeException('Supabase returned invalid cycle checkpoint JSON.', 0, $e);
+        }
+        if (!is_array($rows) || !array_is_list($rows)) {
+            throw new RuntimeException('Supabase returned unexpected cycle checkpoint response.');
+        }
+        $checkpoints = [];
+        usort($rows, static function (array $left, array $right): int {
+            $leftState = $left['metrics']['state'] ?? [];
+            $rightState = $right['metrics']['state'] ?? [];
+            $leftTime = new DateTimeImmutable($leftState['last_settled_at']);
+            $rightTime = new DateTimeImmutable($rightState['last_settled_at']);
+            return ($leftTime <=> $rightTime)
+                ?: strcmp(
+                    (string) ($leftState['last_processed_round_id'] ?? ''),
+                    (string) ($rightState['last_processed_round_id'] ?? '')
+                );
+        });
+        $seen = [];
+        foreach ($rows as $row) {
+            $state = $row['metrics']['state'] ?? null;
+            $id = is_array($state) ? ($state['last_processed_round_id'] ?? null) : null;
+            if (!is_array($state) || !is_string($id) || $id === '' || isset($seen[$id])) {
+                continue;
+            }
+            // Decision-only records are written when continuity cannot be proven; they
+            // are not outcome checkpoints and must never be counted as WIN/RED or break
+            // daily summarization.
+            if (($state['decision_unverifiable'] ?? false) === true) {
+                continue;
+            }
+            if (!is_string($state['last_settled_at'] ?? null) || !is_array($state['last_events'] ?? null)) {
+                continue;
+            }
+            $seen[$id] = true;
+            $checkpoints[] = $state;
+        }
+        return $checkpoints;
+    }
+
+    /**
      * First persist the decisions, then checkpoint them with a timestamp captured only
      * after the decision write was acknowledged. A missing/late acknowledgement makes
      * a later outcome unverifiable rather than an invented prospective result.

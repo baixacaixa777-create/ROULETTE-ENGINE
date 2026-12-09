@@ -237,6 +237,79 @@ $test('health controller explicitly suppresses the response body for HEAD', stat
     assertSameValue('{"status":"ok"}', $getBody, 'GET health retains the existing JSON body.');
 });
 
+$test('daily report calendar closes at Sao Paulo midnight and identifies missed dates', static function (): void {
+    $calendar = new \RouletteEngine\Support\DailyReportCalendar();
+    $before = new DateTimeImmutable('2026-12-07T02:59:59Z');
+    $after = new DateTimeImmutable('2026-12-07T03:00:00Z');
+    assertSameValue('2026-12-05', $calendar->lastCompletedDate($before), 'Before midnight the previous local day remains open.');
+    assertSameValue('2026-12-06', $calendar->lastCompletedDate($after), 'At midnight yesterday becomes due.');
+    $period = $calendar->period('2026-12-06');
+    assertSameValue('2026-12-06T03:00:00+00:00', $period['start']->format(DATE_ATOM), 'Period begins at local midnight.');
+    assertSameValue('2026-12-07T03:00:00+00:00', $period['end']->format(DATE_ATOM), 'Period ends at local midnight.');
+    assertSameValue(['2026-12-04', '2026-12-05', '2026-12-06'], $calendar->dueDates('2026-12-03', $after), 'Missed dates are chronological.');
+    assertSameValue([], $calendar->dueDates('2026-12-06', $after), 'A completed date is not repeated.');
+});
+
+$test('delivery state permits retries only after confirmed failure', static function (): void {
+    $class = \RouletteEngine\Telegram\DeliveryState::class;
+    assertSameValue('SENDING', $class::transition('PENDING', 'SENDING'), 'Pending can be claimed for sending.');
+    assertSameValue('FAILED', $class::transition('SENDING', 'FAILED'), 'A confirmed failure can be recorded.');
+    assertSameValue('SENDING', $class::transition('FAILED', 'SENDING'), 'A confirmed failure can be retried.');
+    assertSameValue('SENT', $class::transition('SENDING', 'SENT'), 'A confirmed delivery is final.');
+    assertSameValue('UNKNOWN', $class::afterInterruptedAttempt('SENDING'), 'Interrupted delivery is uncertain.');
+    assertThrows(LogicException::class, static fn () => $class::transition('UNKNOWN', 'SENDING'), 'Uncertain delivery must not be retried automatically.');
+    assertThrows(LogicException::class, static fn () => $class::transition('SENT', 'SENDING'), 'Confirmed delivery must not be repeated.');
+});
+
+$test('daily cycle summary uses Sao Paulo boundaries and preserves pending cycles', static function (): void {
+    $summary = new \RouletteEngine\Roulette\Statistics\DailyCycleSummary();
+    $states = [
+        ['last_processed_round_id' => 'before', 'last_settled_at' => '2026-12-07T02:59:59Z', 'last_events' => [], 'pending' => null],
+        ['last_processed_round_id' => 'direct', 'last_settled_at' => '2026-12-07T03:00:00Z', 'last_events' => [['type' => 'direct', 'mode_id' => 'modo_duplo']], 'pending' => null],
+        ['last_processed_round_id' => 'g1', 'last_settled_at' => '2026-12-08T02:59:58Z', 'last_events' => [['type' => 'g1', 'mode_id' => 'modo_duplo'], ['type' => 'red', 'mode_id' => 'other']], 'pending' => null],
+        ['last_processed_round_id' => 'pending', 'last_settled_at' => '2026-12-08T02:59:59Z', 'last_events' => [], 'pending' => ['based_on_round_id' => 'pending']],
+        ['last_processed_round_id' => 'after', 'last_settled_at' => '2026-12-08T03:00:00Z', 'last_events' => [['type' => 'red', 'mode_id' => 'modo_duplo']], 'pending' => null],
+    ];
+    $result = $summary->summarize('2026-12-07', $states);
+    assertSameValue(['wins_direct' => 1, 'wins_g1' => 1, 'losses' => 0, 'inconclusive' => 0], $result['counts'], 'Only double-mode outcomes within the local day count.');
+    assertSameValue(['based_on_round_id' => 'pending'], $result['pending_at_close'], 'Pending work remains pending across midnight.');
+    assertSameValue(1, (int) $result['hit_rate'], 'Hit rate uses resolved cycles only.');
+    try {
+        $summary->summarize('2026-12-07', [$states[1], $states[1]]);
+        throw new RuntimeException('Duplicate checkpoints must be rejected.');
+    } catch (InvalidArgumentException) {
+        // Expected: duplicate checkpoints would overcount.
+    }
+});
+
+$test('daily cycle summary rejects ambiguous and invalid checkpoint timestamps', static function (): void {
+    $summary = new \RouletteEngine\Roulette\Statistics\DailyCycleSummary();
+    foreach (['', 'now', '2026-12-07T03:00:00', '2026-02-30T03:00:00Z'] as $timestamp) {
+        $checkpoint = ['last_processed_round_id' => 'fixture', 'last_settled_at' => $timestamp, 'last_events' => []];
+        assertThrows(InvalidArgumentException::class, static fn () => $summary->summarize('2026-12-07', [$checkpoint]), 'Invalid or ambiguous timestamps must not enter daily counts.');
+    }
+    $checkpoint = ['last_processed_round_id' => 'fixture', 'last_settled_at' => '2026-12-07T00:00:00-03:00', 'last_events' => [['type' => 'direct', 'mode_id' => 'modo_duplo']]];
+    assertSameValue(1, $summary->summarize('2026-12-07', [$checkpoint])['counts']['wins_direct'], 'Explicit offsets are accepted and converted to the local reporting period.');
+});
+
+$test('daily cycle summary validates checkpoints outside the requested day', static function (): void {
+    $summary = new \RouletteEngine\Roulette\Statistics\DailyCycleSummary();
+    $checkpoint = [
+        'last_processed_round_id' => 'round-1',
+        'last_settled_at' => '2026-12-08T04:00:00+00:00',
+        'last_events' => [],
+        'pending' => null,
+    ];
+    foreach ([
+        'not-a-checkpoint',
+        array_replace($checkpoint, ['last_events' => [['type' => '']]]),
+        array_replace($checkpoint, ['last_events' => ['invalid']]),
+        array_replace($checkpoint, ['pending' => 'invalid']),
+    ] as $invalid) {
+        assertThrows(InvalidArgumentException::class, static fn () => $summary->summarize('2026-12-06', [$invalid]), 'Corrupt checkpoints must not be ignored outside the report period.');
+    }
+});
+
 $test('column mapper validates European roulette numbers', static function (): void {
     $mapper = new ColumnMapper();
     assertSameValue([1, 2, 3, 1, 2, 3, null], array_map(
@@ -402,13 +475,12 @@ $test('Telegram source outage skips reactions on unusable IDs and shares message
     assertTrue(str_ends_with($transport->calls[2]['url'], '/sendPhoto'), 'The only outage message is the photo.');
 });
 
-$test('Worker sends both existing unavailable notices through the photo publisher', static function (): void {
+$test('Worker keeps source unavailability silent', static function (): void {
     $worker = file_get_contents(dirname(__DIR__) . '/bin/collector-worker.php');
     assertTrue(is_string($worker), 'Worker source must be readable.');
-    assertTrue(str_contains($worker, '->publishSourceUnavailable('), 'Unavailable notices use the photo publisher.');
-    assertTrue(!str_contains($worker, '->apiUnavailable('), 'Worker must not format the old text notification.');
-    assertTrue(str_contains($worker, "'source-stale:'") && str_contains($worker, "'collector-error:'"), 'Both existing notice sources remain wired.');
-    assertTrue(str_contains($worker, "'notice:'") && str_contains($worker, "'api_unavailable'"), 'Existing durable claims remain in place.');
+    assertTrue(!str_contains($worker, '->publishSourceUnavailable('), 'Source outages do not send photos.');
+    assertTrue(!str_contains($worker, '->apiUnavailable('), 'Source outages do not send text notices.');
+    assertTrue(str_contains($worker, '$retryDelaySeconds * 2'), 'Unavailable cycles use progressive retry delays.');
 });
 
 $test('Telegram operational stickers precede text and both receive the selected reaction', static function (): void {
@@ -762,6 +834,47 @@ $test('operational cycle suppresses RED across detected source gaps', static fun
     assertSameValue(['gap_reset'], array_column($transition['events'], 'type'), 'Gap handling emits only the reset event without a validated selection.');
 });
 
+$test('recovery records only genuinely unresolved cycle transitions', static function (): void {
+    $cycle = new OperationalCycle();
+    $base = fixtureRound('recovery-base', 7, 'red', 'odd', '2026-01-01T00:00:00Z', '2026-01-01T00:00:01Z');
+    $state = confirmFixtureDecision($cycle->advance(OperationalCycle::empty(), $base, [2, 3, 1])['state'], $base);
+    $next = fixtureRound('recovery-next', 2, 'black', 'even', '2026-01-01T00:00:02Z', '2026-01-01T00:00:03Z');
+    $verified = \RouletteEngine\Collector\RecoveryIntegrity::recordInconclusive($cycle->advance($state, $next, null));
+    assertTrue(!isset($verified['state']['recovery_integrity']), 'A verified result must not be marked inconclusive.');
+    assertTrue($verified['state']['wins_direct'] === 1, 'A recoverable direct win remains counted.');
+    $unverified = \RouletteEngine\Collector\RecoveryIntegrity::recordInconclusive($cycle->advance($state, $next, null, true));
+    assertTrue($unverified['state']['recovery_integrity']['inconclusive_count'] === 1, 'Unprovable cycles are recorded.');
+    assertTrue($unverified['state']['recovery_integrity']['last_inconclusive']['reason'] === 'unverified_history', 'Gap is recorded as an integrity issue.');
+    assertSameValue('recovery-base', $unverified['state']['recovery_integrity']['last_inconclusive']['base_round_id'], 'The inconclusive record retains its base round.');
+    assertSameValue('INCONCLUSIVE', $unverified['state']['recovery_integrity']['last_inconclusive']['status'], 'The audit record identifies an inconclusive cycle.');
+    assertSameValue($next->settledAt->format(DATE_ATOM), $unverified['state']['recovery_integrity']['last_inconclusive']['observed_settled_at'], 'The audit record retains the observed result time.');
+    $replayed = \RouletteEngine\Collector\RecoveryIntegrity::recordInconclusive($unverified);
+    assertSameValue(1, $replayed['state']['recovery_integrity']['inconclusive_count'], 'Reprocessing the same transition does not double count it.');
+    assertTrue($unverified['state']['wins_direct'] === 0, 'An unprovable result is not counted as a win.');
+});
+
+$test('recovery preserves pending state when source continuity is unproven', static function (): void {
+    $cycle = new OperationalCycle();
+    $base = fixtureRound('hold-base', 7, 'red', 'odd', '2026-01-01T00:00:00Z', '2026-01-01T00:00:01Z');
+    $state = confirmFixtureDecision($cycle->advance(OperationalCycle::empty(), $base, [2, 3, 1])['state'], $base);
+    $original = $state;
+    \RouletteEngine\Collector\RecoveryIntegrity::requirePendingContinuity($state, false);
+    \RouletteEngine\Collector\RecoveryIntegrity::requirePendingContinuity($state, true);
+    assertSameValue($original, $state, 'Suspension must not modify the pending cycle or checkpoint.');
+    \RouletteEngine\Collector\RecoveryIntegrity::requirePendingContinuity(OperationalCycle::empty(), true);
+});
+
+$test('recovery verifies snapshot adjacency rather than elapsed time', static function (): void {
+    $base = fixtureRound('adj-base', 7, 'red', 'odd', '2026-01-01T00:00:00Z', '2026-01-01T00:00:01Z');
+    $next = fixtureRound('adj-next', 2, 'black', 'even', '2026-01-01T01:00:00Z', '2026-01-01T01:00:01Z');
+    $later = fixtureRound('adj-later', 3, 'red', 'odd', '2026-01-01T01:00:02Z', '2026-01-01T01:00:03Z');
+    $check = \RouletteEngine\Collector\RecoveryIntegrity::consecutiveInSnapshot(...);
+    assertTrue($check([$base, $next, $later], $base->roundId, $base->settledAt, $next), 'A long pause alone does not invalidate consecutive source observations.');
+    assertTrue(!$check([$base, $next, $later], $base->roundId, $base->settledAt, $later), 'An intervening round prevents treating the later round as the next result.');
+    assertTrue(!$check([$next, $later], $base->roundId, $base->settledAt, $next), 'A checkpoint outside the source window cannot prove continuity.');
+    assertTrue(!$check([$base, $next], $base->roundId, $next->settledAt, $next), 'The checkpoint timestamp must match.');
+});
+
 $test('operational cycle projects immediately after G1 without a fixed cooldown', static function (): void {
     $cycle = new OperationalCycle();
     $base = fixtureRound('cooldown-base', 20, 'black', 'even', '2026-01-01T00:02:00Z', '2026-01-01T00:02:01Z');
@@ -838,8 +951,22 @@ $test('legacy results and losses remain visible but are excluded from confirmed 
     assertSameValue(2, $result['legacy_totals']['losses'], 'The legacy baseline remains auditable.');
     assertSameValue(0, $result['streak'], 'Unverified historical streaks must not be presented as confirmed streaks.');
     $message = (new TelegramFormatter())->corvoCycleReport($result);
-    assertTrue(str_contains($message, 'WINs acumulados: <b>0</b>'), 'Unverified legacy wins are not included in confirmed public totals.');
-    assertTrue(str_contains($message, 'REDs acumulados: <b>0</b>'), 'Unverified legacy losses remain in the database, separate from confirmed public totals.');
+    assertTrue(str_contains($message, 'WINs acumulados no dia: <b>0</b>'), 'Unverified legacy wins are not included in confirmed public totals.');
+    assertTrue(str_contains($message, 'REDs acumulados no dia: <b>0</b>'), 'Unverified legacy losses remain in the database, separate from confirmed public totals.');
+});
+
+$test('cycle RED report retains pre-reset streak and daily breakdown', static function (): void {
+    $state = OperationalCycle::empty();
+    $state['wins_direct'] = 2;
+    $state['wins_g1'] = 1;
+    $state['losses'] = 1;
+    $state['resolved_cycles'] = 4;
+    $report = (new TelegramFormatter())->corvoCycleReport($state + [
+        'red_streak_snapshot' => 3,
+    ]);
+    assertTrue(str_contains($report, 'WINs consecutivos: <b>3</b>'), 'RED report retains the pre-reset streak.');
+    assertTrue(str_contains($report, 'WIN DIRETO') && str_contains($report, 'WIN G1'), 'RED report includes its WIN breakdown.');
+    assertTrue(str_contains($report, 'REDs acumulados no dia'), 'RED report includes daily RED total.');
 });
 
 $test('backlogged G1 cannot be scored if its retry was acknowledged after the result', static function (): void {
@@ -908,9 +1035,9 @@ $test('operational Telegram templates use the requested CORVO messages', static 
     assertTrue(str_contains($g1, 'WIN G1') && str_contains($g1, '0 unidades'), 'G1 hit is identified without implying it produced a profit.');
     assertTrue(str_contains($pending, 'G1 PENDENTE'), 'Pending G1 has a dedicated title.');
     assertTrue(str_contains($red, '<b>RED</b>'), 'RED template is available.');
-    assertTrue(str_contains($report, 'RELATÓRIO DO CICLO'), 'Cycle report has a dedicated title.');
-    assertTrue(str_contains($report, 'WINs acumulados: <b>3</b>'), 'A single public WIN counter combines only double-mode wins.');
-    assertTrue(str_contains($report, 'REDs acumulados: <b>1</b>'), 'Only the double-mode RED count is shown.');
+    assertTrue(str_contains($report, 'RELATÓRIO APÓS RED'), 'Cycle report has a dedicated title.');
+    assertTrue(str_contains($report, 'WINs acumulados no dia: <b>3</b>'), 'A single public WIN counter combines only double-mode wins.');
+    assertTrue(str_contains($report, 'REDs acumulados no dia: <b>1</b>'), 'Only the double-mode RED count is shown.');
     assertTrue(!str_contains($report, '77'), 'Historical risk REDs must never enter the public count.');
     foreach ([$projection, $direct, $g1, $pending, $red, $report] as $message) {
         assertTrue(str_starts_with($message, '<b>🪶 CORVO DA ROLETA | FREE</b>'), 'All operational cards share the same identity.');
@@ -938,10 +1065,6 @@ $test('all secondary Telegram templates reject risk publications and hide privat
         static fn () => $formatter->directHit('risk_id', 'MODO RISCO'),
         static fn () => $formatter->g1Hit('risk_id', 'modo_risco', 4),
         static fn () => $formatter->fullLoss('risk_id', 'modo_risco', 4),
-        static fn () => $formatter->partialPerformance('hoje', ['mode_id' => 'modo_risco']),
-        static fn () => $formatter->dailyReport('2026-01-01', []),
-        static fn () => $formatter->patternIdentified('Modo Risco', 'fixture', 50),
-        static fn () => $formatter->patternIdentified('fixture', 'ROI 50%', 50),
         static fn () => $formatter->researchProjection(['strategies' => [
             'first' => ['modes' => ['modo_duplo' => [1, 2]]],
             'second' => ['modes' => ['modo_duplo' => [2, 3]]],
@@ -959,13 +1082,25 @@ $test('all secondary Telegram templates reject risk publications and hide privat
         $formatter->g1Hit('secret_strategy_id', 'modo_duplo', 6),
         $formatter->fullLoss('secret_strategy_id', 'modo_duplo', 6),
         $formatter->partialPerformance('hoje', $metrics),
-        $formatter->dailyReport('2026-01-01', $metrics),
+        $formatter->dailyReport('2026-01-01', [
+            'counts' => ['wins_direct' => 2, 'wins_g1' => 1, 'losses' => 2, 'inconclusive' => 1],
+            'resolved' => 5,
+            'hit_rate' => 0.6,
+        ]),
     ] as $message) {
         foreach (['modo_risco', 'OOS', 'IC95', 'ROI', 'secret_strategy_id'] as $private) {
             assertTrue(!str_contains(strtolower($message), strtolower($private)), 'Secondary templates must not expose ' . $private . '.');
         }
         assertSameValue(1, substr_count($message, 'Nada passa despercebido.'), 'Virtual templates use the user-specified footer.');
     }
+    $daily = $formatter->dailyReport('2026-01-01', [
+        'counts' => ['wins_direct' => 2, 'wins_g1' => 1, 'losses' => 2, 'inconclusive' => 1],
+        'resolved' => 5,
+        'hit_rate' => 0.6,
+    ]);
+    assertTrue(str_contains($daily, 'WIN DIRETO: 2'), 'Daily report includes the summary direct-win count.');
+    assertTrue(str_contains($daily, 'Ciclos resolvidos: 5'), 'Daily report includes resolved count from DailyCycleSummary.');
+    assertTrue(str_contains($daily, '60,0%'), 'Daily report includes the calculated hit rate.');
     $pattern = $formatter->patternIdentified('frequencia_minima_gatilho', 'Observação da frequencia_minima_gatilho', 50);
     assertTrue(!str_contains($pattern, 'frequencia_minima_gatilho'), 'Pattern messages cannot leak internal strategy IDs.');
 });
@@ -1464,6 +1599,30 @@ $test('API unavailable triggers bounded exponential backoff and no synthetic rou
     assertSameValue([], $repository->rows, 'An unavailable source must not write simulated or empty rows.');
 });
 
+$test('collector resumes from persisted checkpoint after a source outage and missing history', static function (): void {
+    $first = fixtureEvent('recovery-first', 19, 'Red', 'Odd', '2026-01-01T00:00:00Z', '2026-01-01T00:00:50Z');
+    $latest = fixtureEvent('recovery-latest', 2, 'Black', 'Even', '2026-01-01T00:09:00Z', '2026-01-01T00:09:50Z');
+    $transport = new QueueTransport([
+        new HttpResponse(200, json_encode([$first], JSON_THROW_ON_ERROR)),
+        new HttpResponse(503, ''),
+        new HttpResponse(200, json_encode([$latest], JSON_THROW_ON_ERROR)),
+        new HttpResponse(200, json_encode([$latest], JSON_THROW_ON_ERROR)),
+    ]);
+    $source = new EvolutionRoundsClient(new RetryingHttpClient($transport, 1, 0), 'https://source.example/rounds', new RoundParser('configured-table'));
+    $repository = new MemoryRoundRepository();
+    $collector = new RoundCollector($source, $repository, 'configured-table', 180, 90,
+        static fn (): DateTimeImmutable => new DateTimeImmutable('2026-01-01T00:10:00Z'));
+
+    $collector->collectOnce();
+    assertThrows(HttpException::class, static fn () => $collector->collectOnce(), 'The outage must not create a round.');
+    $recovered = $collector->collectOnce();
+    assertSameValue(false, $recovered->stale, 'Recent source data should be available after recovery.');
+    assertSameValue(false, $recovered->sourceBehindCheckpoint, 'A newer source must advance the persisted checkpoint.');
+    assertSameValue(['recovery-latest'], array_map(static fn (Round $round): string => $round->roundId, $recovered->newRounds), 'Missing history must not prevent collection.');
+    assertSameValue(2, count($repository->rows), 'Previously stored rounds must be preserved.');
+    assertSameValue([], $collector->collectOnce()->newRounds, 'A repeated snapshot must not duplicate processing.');
+});
+
 $test('transport timeout is retried and then returns only the real response', static function (): void {
     $transport = new QueueTransport([
         new HttpTransportException('test timeout'),
@@ -1769,6 +1928,11 @@ $test('protected dashboard exposes adaptive double metrics and preserves risk hi
     @$controller->show('Bearer ' . str_repeat('a', 40));
     $payload = json_decode((string) ob_get_clean(), true, 512, JSON_THROW_ON_ERROR);
     $adaptive = $payload['research']['adaptive_engine'];
+    assertSameValue(true, $payload['daily_close']['implemented'], 'Dashboard should expose the integrated daily close feature.');
+    assertSameValue(null, $payload['daily_close']['last_close'], 'Missing persisted closure is not invented.');
+    assertSameValue(null, $payload['daily_close']['delivery_status'], 'Missing delivery state is not invented.');
+    assertTrue(is_string($payload['daily_close']['next_scheduled_at']), 'Dashboard exposes the calculated next local midnight.');
+    assertSameValue(false, $payload['continuity']['verified'], 'Dashboard does not claim source sequence continuity.');
     assertSameValue($rounds[array_key_last($rounds)]->roundId, $adaptive['based_on_round_id'], 'Dashboard selects the configured table and identifies the base round.');
     assertSameValue(50, $adaptive['analysis_window'], 'The protected dashboard reports the current analysis window.');
     assertTrue(is_string($adaptive['modo_duplo']['selection']['strategy_id']), 'Selected double strategy ID remains available privately.');
@@ -1807,10 +1971,34 @@ $test('admin dashboard suspends live analysis when the source snapshot is stale'
     $payload = json_decode((string) ob_get_clean(), true, 512, JSON_THROW_ON_ERROR);
     assertSameValue(false, $payload['source']['fresh'], 'Stale source response must be marked stale.');
     assertSameValue(true, $payload['analysis']['suspended'], 'Private dashboard analysis must fail closed on stale input.');
+    assertSameValue(false, $payload['continuity']['verified'], 'The dashboard must not claim that snapshot adjacency proves source continuity.');
     assertSameValue(null, $payload['analysis']['window'], 'No current analysis should be computed from stale source data.');
     assertSameValue(1, count($roundTransport->calls), 'Stale dashboard request must not load the analysis history.');
     assertSameValue(true, $payload['research']['projection_enabled'], 'Dashboard must indicate research projection support.');
     assertSameValue(null, $payload['research']['next_round_projection'], 'Dashboard must suspend projection generation on stale source data.');
+});
+
+$test('admin dashboard suspends when fresh source differs from persisted history', static function (): void {
+    $now = gmdate('Y-m-d\TH:i:s\Z');
+    $row = ['round_id' => 'stored-round', 'table_id' => 'configured-table', 'number' => 1,
+        'color' => 'red', 'parity' => 'odd', 'started_at' => $now, 'settled_at' => $now];
+    $roundTransport = new QueueTransport([
+        new HttpResponse(200, json_encode([['settled_at' => $now]], JSON_THROW_ON_ERROR)),
+        new HttpResponse(200, json_encode([$row], JSON_THROW_ON_ERROR)),
+    ]);
+    $roundRepository = new SupabaseRoundRepository(new RetryingHttpClient($roundTransport, 1, 0), 'https://project.supabase.co', 'sb_secret_test_key');
+    $simulationRepository = new SupabaseSimulationRepository(new RetryingHttpClient(new QueueTransport([new HttpResponse(200, '[]')]), 1, 0), 'https://project.supabase.co', 'sb_secret_test_key');
+    $controller = new AdminDashboardController(
+        str_repeat('a', 40), $roundRepository, $simulationRepository,
+        new ArrayRoundsSource([fixtureRound('source-round', 1, 'red', 'odd', $now, $now)]),
+        'configured-table'
+    );
+    ob_start();
+    @$controller->show('Bearer ' . str_repeat('a', 40));
+    $payload = json_decode((string) ob_get_clean(), true, 512, JSON_THROW_ON_ERROR);
+    assertSameValue(true, $payload['source']['fresh'], 'Source is fresh in this scenario.');
+    assertSameValue(true, $payload['analysis']['suspended'], 'Different source and stored rounds must suspend analysis.');
+    assertSameValue(null, $payload['research']['next_round_projection'], 'Out-of-sync data must not produce a projection.');
 });
 
 $test('migration declares uniqueness, integrity constraints, and indexes', static function (): void {

@@ -6,9 +6,12 @@ namespace RouletteEngine\Http;
 
 use RouletteEngine\Persistence\SupabaseRoundRepository;
 use RouletteEngine\Persistence\SupabaseSimulationRepository;
+use RouletteEngine\Persistence\SupabaseCycleStateRepository;
+use RouletteEngine\Persistence\SupabaseDailyReportRepository;
 use RouletteEngine\Roulette\Statistics\ColumnEngine;
 use RouletteEngine\Roulette\Statistics\PerformanceTracker;
 use RouletteEngine\Roulette\Source\RoundsSource;
+use RouletteEngine\Support\DailyReportCalendar;
 use DateTimeImmutable;
 use DateTimeZone;
 
@@ -20,6 +23,8 @@ final class AdminDashboardController
         private readonly ?SupabaseSimulationRepository $simulationRepository,
         private readonly ?RoundsSource $source,
         private readonly string $tableId,
+        private readonly ?SupabaseCycleStateRepository $cycleRepository = null,
+        private readonly ?SupabaseDailyReportRepository $dailyReportRepository = null,
     ) {
     }
 
@@ -30,6 +35,23 @@ final class AdminDashboardController
             return;
         }
 
+        $dailyClose = ['implemented' => true, 'timezone' => 'America/Sao_Paulo',
+            'next_scheduled_at' => (new DailyReportCalendar())->nextClose(new DateTimeImmutable('now', new DateTimeZone('America/Sao_Paulo')))->format(DATE_ATOM),
+            'last_close' => null, 'delivery_status' => null, 'counts' => null, 'resolved' => null, 'hit_rate' => null];
+        if ($this->dailyReportRepository !== null) {
+            try {
+                $latestDaily = $this->dailyReportRepository->latest();
+                if ($latestDaily !== null) {
+                    $dailyClose['last_close'] = $latestDaily['report_date'];
+                    $dailyClose['delivery_status'] = $latestDaily['delivery_state'];
+                    $dailyClose['counts'] = $latestDaily['counts'];
+                    $dailyClose['resolved'] = $latestDaily['resolved'];
+                    $dailyClose['hit_rate'] = $latestDaily['hit_rate'];
+                }
+            } catch (\Throwable) {
+                $dailyClose['available'] = false;
+            }
+        }
         $database = ['configured' => $this->repository !== null, 'reachable' => null, 'latest_settled_at' => null];
         if ($this->repository !== null) {
             try {
@@ -65,9 +87,11 @@ final class AdminDashboardController
             'latest_age_seconds' => null,
             'fresh' => false,
         ];
+        $latestObservedId = null;
         if ($this->source !== null) {
             try {
                 $observed = $this->source->fetch();
+                $latestObservedId = $observed === [] ? null : $observed[array_key_last($observed)]->roundId;
                 $latestObserved = $observed === [] ? null : $observed[array_key_last($observed)]->settledAt;
                 $sourceStatus['reachable'] = true;
                 $sourceStatus['round_count'] = count($observed);
@@ -88,7 +112,7 @@ final class AdminDashboardController
             'available' => $this->repository !== null,
             'window' => null,
             'error' => false,
-            'suspended' => !$sourceStatus['fresh'],
+            'suspended' => true,
         ];
         $nextRoundProjection = null;
         if ($this->repository !== null && $sourceStatus['fresh']) {
@@ -98,8 +122,10 @@ final class AdminDashboardController
                     throw new \InvalidArgumentException('ANALYSIS_WINDOW is invalid.');
                 }
                 $history = $this->repository->latestRounds($this->tableId, 5000);
-                $analysis['window'] = (new ColumnEngine())->analyze($history, $windowSize);
-                if ($history !== []) {
+                if ($history !== [] && $history[array_key_last($history)]->roundId === $latestObservedId
+                    && $this->checkpointMatches($latestObservedId)) {
+                    $analysis['suspended'] = false;
+                    $analysis['window'] = (new ColumnEngine())->analyze($history, $windowSize);
                     $latest = $history[array_key_last($history)];
                     $nextRoundProjection = [
                         'mode' => 'research_projection',
@@ -174,6 +200,11 @@ final class AdminDashboardController
             'application' => getenv('APP_NAME') ?: 'roulette-engine',
             'collector_enabled' => in_array(strtolower(getenv('COLLECTOR_ENABLED') ?: 'false'), ['true', '1', 'yes'], true),
             'source' => $sourceStatus,
+            'continuity' => [
+                'verified' => false,
+                'limitation' => 'A fonte não documenta sequência completa; a adjacência no snapshot não comprova continuidade para liquidar ciclos.',
+            ],
+            'daily_close' => $dailyClose,
             'database' => $database,
             'analysis' => $analysis,
             'simulations' => ['mode' => 'virtual_only', 'performance' => $performance],
@@ -181,7 +212,7 @@ final class AdminDashboardController
                 'mode' => 'virtual_only',
                 'projection_enabled' => true,
                 'source_fresh' => $sourceStatus['fresh'],
-                'live_analysis_suspended' => !$sourceStatus['fresh'],
+                'live_analysis_suspended' => $analysis['suspended'],
                 'next_round_projection' => $nextRoundProjection,
                 'adaptive_engine' => $adaptiveSnapshot,
                 'strategy_lab' => $strategyEvaluations,
@@ -200,7 +231,7 @@ final class AdminDashboardController
             Response::json(401, ['status' => 'unauthorized']);
             return;
         }
-        if ($this->repository === null || $this->simulationRepository === null || $this->source === null) {
+        if ($this->repository === null || $this->simulationRepository === null || $this->source === null || $this->cycleRepository === null) {
             Response::json(503, ['status' => 'unavailable', 'reason' => 'research_dependencies_unavailable']);
             return;
         }
@@ -236,6 +267,13 @@ final class AdminDashboardController
                 return;
             }
 
+            $history = $this->repository->latestRounds($this->tableId, 1);
+            $stored = $history === [] ? null : $history[array_key_last($history)];
+            if ($stored === null || $stored->roundId !== $latest->roundId || !$this->checkpointMatches($stored->roundId)) {
+                Response::json(503, ['status' => 'suspended', 'reason' => 'recovery_not_synchronized']);
+                return;
+            }
+
             $evaluations = (new \RouletteEngine\Roulette\Statistics\ColumnResearchService(
                 $this->repository,
                 $this->simulationRepository
@@ -260,6 +298,19 @@ final class AdminDashboardController
             ]);
         } catch (\Throwable) {
             Response::json(502, ['status' => 'error', 'reason' => 'research_evaluation_failed']);
+        }
+    }
+
+    private function checkpointMatches(string $roundId): bool
+    {
+        if ($this->cycleRepository === null) {
+            return false;
+        }
+        try {
+            $checkpoint = $this->cycleRepository->latest();
+            return is_array($checkpoint) && ($checkpoint['last_processed_round_id'] ?? null) === $roundId;
+        } catch (\Throwable) {
+            return false;
         }
     }
 

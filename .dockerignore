@@ -3,6 +3,7 @@
 .env.*
 !.env.example
 secrets/
+TOKEN.txt
 supabase/.temp/
 vendor/
 tests/

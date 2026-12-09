@@ -15,6 +15,8 @@ Plataforma modular de coleta e pesquisa estatística da Immersive Roulette, excl
 - `GET /admin`: dashboard mínimo protegido por `Authorization: Bearer <ADMIN_DASHBOARD_TOKEN>`; requer token forte (mínimo 32 caracteres). Não altera `/health` nem `/status`.
 - `POST /admin/research`: executa sob demanda avaliação walk-forward e retorna projeções por hipótese/modo; exige o mesmo Bearer token e fonte atualizada.
 
+No Windows, execute `Acessar-Painel.bat` e informe o `ADMIN_DASHBOARD_TOKEN` quando solicitado. O arquivo `Acessar-Painel.ps1` deve permanecer na mesma pasta. O token não é gravado em arquivo; a configuração do Render continua sendo feita separadamente.
+
 ## Ciclo operacional do CORVO
 
 - O Adaptive Engine reavalia onze hipóteses sobre uma janela de 50 rodadas e ordena os candidatos separadamente em cada modo, usando desempenho histórico e recente.
