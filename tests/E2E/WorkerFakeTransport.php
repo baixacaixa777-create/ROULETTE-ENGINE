@@ -127,7 +127,27 @@ final class WorkerFakeTransport implements HttpTransport
                     return 0;
                 });
             }
-            return $this->json(200, array_slice($rows, 0, (int) ($query['limit'] ?? 10000)));
+            $rows = array_slice($rows, 0, (int) ($query['limit'] ?? 10000));
+
+            $select = (string) ($query['select'] ?? '');
+
+            if (str_contains($select, 'last_processed_round_id:metrics->state->last_processed_round_id')) {
+                $rows = array_map(static function (array $row): array {
+                    $state = $row['metrics']['state'] ?? [];
+
+                    return [
+                        'simulation_id' => $row['simulation_id'] ?? null,
+                        'created_at' => $row['created_at'] ?? null,
+                        'last_processed_round_id' => $state['last_processed_round_id'] ?? null,
+                        'last_settled_at' => $state['last_settled_at'] ?? null,
+                        'last_events' => $state['last_events'] ?? null,
+                        'pending' => $state['pending'] ?? null,
+                        'decision_unverifiable' => $state['decision_unverifiable'] ?? null,
+                    ];
+                }, $rows);
+            }
+
+            return $this->json(200, $rows);
         }
 
         $input = $this->decodeBody($body);

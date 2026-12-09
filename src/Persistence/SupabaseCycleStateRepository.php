@@ -107,57 +107,100 @@ final class SupabaseCycleStateRepository
     /** @return list<array<string,mixed>> */
     public function checkpoints(string $fromUtc, string $toUtc): array
     {
-        $query = http_build_query([
-            'select' => 'metrics,created_at',
-            'table_id' => 'eq.' . $this->tableId,
-            'mode' => 'eq.virtual_only',
-            'metrics->>evaluation_type' => 'eq.corvo_operational_cycle',
-            'order' => 'created_at.asc,simulation_id.asc',
-            'limit' => '10000',
-        ], '', '&', PHP_QUERY_RFC3986)
-            . '&metrics-%3E%3Ebased_on_settled_at=gte.' . rawurlencode($fromUtc)
-            . '&metrics-%3E%3Ebased_on_settled_at=lt.' . rawurlencode($toUtc);
-        $response = $this->http->request('GET', $this->endpoint . '?' . $query, $this->headers());
-        try {
-            $rows = json_decode($response->body, true, 512, JSON_THROW_ON_ERROR);
-        } catch (JsonException $e) {
-            throw new RuntimeException('Supabase returned invalid cycle checkpoint JSON.', 0, $e);
-        }
-        if (!is_array($rows) || !array_is_list($rows)) {
-            throw new RuntimeException('Supabase returned unexpected cycle checkpoint response.');
-        }
         $checkpoints = [];
-        usort($rows, static function (array $left, array $right): int {
-            $leftState = $left['metrics']['state'] ?? [];
-            $rightState = $right['metrics']['state'] ?? [];
-            $leftTime = new DateTimeImmutable($leftState['last_settled_at']);
-            $rightTime = new DateTimeImmutable($rightState['last_settled_at']);
-            return ($leftTime <=> $rightTime)
-                ?: strcmp(
-                    (string) ($leftState['last_processed_round_id'] ?? ''),
-                    (string) ($rightState['last_processed_round_id'] ?? '')
-                );
+        $cursor = null;
+
+        do {
+            $params = [
+                'select' => implode(',', [
+                    'simulation_id',
+                    'created_at',
+                    'last_processed_round_id:metrics->state->last_processed_round_id',
+                    'last_settled_at:metrics->state->last_settled_at',
+                    'last_events:metrics->state->last_events',
+                    'pending:metrics->state->pending',
+                    'decision_unverifiable:metrics->state->decision_unverifiable',
+                ]),
+                'table_id' => 'eq.' . $this->tableId,
+                'mode' => 'eq.virtual_only',
+                'metrics->>evaluation_type' => 'eq.corvo_operational_cycle',
+                'and' => '(metrics->>based_on_settled_at.gte.' . $fromUtc
+                    . ',metrics->>based_on_settled_at.lt.' . $toUtc . ')',
+                'order' => 'simulation_id.asc',
+                'limit' => '100',
+            ];
+
+            if ($cursor !== null) {
+                $params['simulation_id'] = 'gt.' . $cursor;
+            }
+
+            $query = http_build_query($params, '', '&', PHP_QUERY_RFC3986);
+            $response = $this->http->request(
+                'GET',
+                $this->endpoint . '?' . $query,
+                $this->headers()
+            );
+
+            $rows = json_decode($response->body, true, 512, JSON_THROW_ON_ERROR);
+            unset($response);
+
+            if (!is_array($rows) || !array_is_list($rows)) {
+                throw new RuntimeException('Invalid cycle checkpoint response.');
+            }
+
+            foreach ($rows as $row) {
+                $next = $row['simulation_id'] ?? null;
+
+                if (!is_string($next) || $next === ''
+                    || ($cursor !== null && strcmp($next, $cursor) <= 0)) {
+                    throw new RuntimeException('Invalid checkpoint pagination cursor.');
+                }
+
+                $cursor = $next;
+
+                if (($row['decision_unverifiable'] ?? false) === true) {
+                    continue;
+                }
+
+                if (!is_string($row['last_processed_round_id'] ?? null)
+                    || $row['last_processed_round_id'] === ''
+                    || !is_string($row['last_settled_at'] ?? null)
+                    || !is_array($row['last_events'] ?? null)) {
+                    continue;
+                }
+
+                $checkpoints[] = $row;
+            }
+
+            $received = count($rows);
+            unset($rows, $row);
+
+        } while ($received > 0);
+
+        usort($checkpoints, static function (array $left, array $right): int {
+            return (new DateTimeImmutable($left['last_settled_at'])
+                <=> new DateTimeImmutable($right['last_settled_at']))
+                ?: strcmp($left['last_processed_round_id'], $right['last_processed_round_id'])
+                ?: strcmp($left['created_at'] ?? '', $right['created_at'] ?? '')
+                ?: strcmp($left['simulation_id'], $right['simulation_id']);
         });
+
         $seen = [];
-        foreach ($rows as $row) {
-            $state = $row['metrics']['state'] ?? null;
-            $id = is_array($state) ? ($state['last_processed_round_id'] ?? null) : null;
-            if (!is_array($state) || !is_string($id) || $id === '' || isset($seen[$id])) {
+        $result = [];
+
+        foreach ($checkpoints as $state) {
+            $id = $state['last_processed_round_id'];
+
+            if (isset($seen[$id])) {
                 continue;
             }
-            // Decision-only records are written when continuity cannot be proven; they
-            // are not outcome checkpoints and must never be counted as WIN/RED or break
-            // daily summarization.
-            if (($state['decision_unverifiable'] ?? false) === true) {
-                continue;
-            }
-            if (!is_string($state['last_settled_at'] ?? null) || !is_array($state['last_events'] ?? null)) {
-                continue;
-            }
+
             $seen[$id] = true;
-            $checkpoints[] = $state;
+            unset($state['simulation_id'], $state['created_at']);
+            $result[] = $state;
         }
-        return $checkpoints;
+
+        return $result;
     }
 
     /**

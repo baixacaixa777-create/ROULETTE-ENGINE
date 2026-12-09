@@ -61,7 +61,7 @@ function e2e_run_worker(string $root, string $dir, string $now, string $api, str
         'TELEGRAM_MIN_INTERVAL_SECONDS' => '1',
     ]);
     file_put_contents($dir . DIRECTORY_SEPARATOR . 'clock.txt', $now);
-    $process = proc_open([PHP_BINARY, $root . '/bin/collector-worker.php'], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $root, $env);
+    $process = proc_open([PHP_BINARY, '-d', 'memory_limit=128M', $root . '/bin/collector-worker.php'], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $root, $env);
     if (!is_resource($process)) {
         throw new RuntimeException('Could not start E2E worker process.');
     }
@@ -281,6 +281,108 @@ if (PHP_SAPI === 'cli' && isset($_SERVER['SCRIPT_FILENAME']) && realpath($_SERVE
         );
 
         fwrite(STDOUT, "PASS: HTTP 503 automatic recovery, new round persisted, history preserved.\n");
+
+
+        // Large checkpoint history under production PHP memory limit.
+        $volumeCount = 1501;
+        $volumeRows = [];
+        $base = new DateTimeImmutable('2026-12-07T03:00:00Z');
+        $largePayload = str_repeat('x', 8192);
+
+        for ($i = 0; $i < $volumeCount; $i++) {
+            $timestamp = $base->modify(
+                '+' . ($i * 40) . ' seconds'
+            )->format('Y-m-d\TH:i:s.u\Z');
+
+            $id = sprintf('volume-round-%06d', $i);
+            $type = ['direct', 'g1', 'red'][$i % 3];
+
+            $volumeRows[] = [
+                'simulation_id' => sprintf('volume-%06d', $i),
+                'table_id' => 'e2e-table',
+                'created_at' => $timestamp,
+                'mode' => 'virtual_only',
+                'metrics' => [
+                    'evaluation_type' => 'corvo_operational_cycle',
+                    'based_on_settled_at' => $timestamp,
+                    'state' => [
+                        'last_processed_round_id' => $id,
+                        'last_settled_at' => $timestamp,
+                        'last_events' => [
+                            [
+                                'type' => $type,
+                                'mode_id' => 'modo_duplo',
+                            ],
+                        ],
+                        'pending' => null,
+                        'last_analysis' => $largePayload,
+                    ],
+                ],
+            ];
+        }
+
+        file_put_contents(
+            $dir . '/supabase-state.json',
+            json_encode([
+                'api_calls' => 0,
+                'rounds' => [],
+                'runs' => $volumeRows,
+                'daily_cycle_reports' => [],
+                'cycle_state' => null,
+                'api_503_remaining' => 3,
+            ], JSON_THROW_ON_ERROR)
+        );
+
+        unset($volumeRows, $largePayload);
+
+        file_put_contents($dir . '/telegram-outbox.jsonl', '');
+
+        file_put_contents(
+            $dir . '/clock.json',
+            json_encode([
+                'now' => '2026-12-08T00:00:10-03:00',
+            ], JSON_THROW_ON_ERROR)
+        );
+
+        e2e_run_worker(
+            dirname(__DIR__, 2), $dir,
+            '2026-12-08T00:00:10-03:00',
+            $api, $telegram
+        );
+
+        $volumeState = json_decode(
+            file_get_contents($dir . '/supabase-state.json'),
+            true, flags: JSON_THROW_ON_ERROR
+        );
+
+        e2e_assert(
+            count($volumeState['daily_cycle_reports']) === 1,
+            'Volume test: daily report missing.'
+        );
+
+        $volumeReport = $volumeState['daily_cycle_reports'][0];
+
+        e2e_assert(
+            (int) $volumeReport['resolved'] === $volumeCount,
+            'Volume test: checkpoint pagination lost records.'
+        );
+
+        e2e_assert(
+            (int) $volumeReport['counts']['wins_direct'] === 501
+            && (int) $volumeReport['counts']['wins_g1'] === 500
+            && (int) $volumeReport['counts']['losses'] === 500,
+            'Volume test: incorrect aggregated statistics.'
+        );
+
+        e2e_assert(
+            count($volumeState['runs']) === $volumeCount,
+            'Volume test: history changed.'
+        );
+
+        fwrite(STDOUT,
+            "PASS: 1501 checkpoints, complete pagination, "
+            . "exact statistics, worker memory limit 128M.\n"
+        );
 
         fwrite(STDOUT, "PASS: real worker daily close, Sao Paulo date, report statistics, simulated Telegram, restart idempotency.\n");
     } finally {
