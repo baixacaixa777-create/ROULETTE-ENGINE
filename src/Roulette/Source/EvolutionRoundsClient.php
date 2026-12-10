@@ -10,6 +10,8 @@ use RouletteEngine\Roulette\Domain\RoundParser;
 
 final class EvolutionRoundsClient implements RoundsSource
 {
+    private int $lastDiagnosticAt = 0;
+
     public function __construct(
         private readonly RetryingHttpClient $httpClient,
         private readonly string $endpoint,
@@ -29,6 +31,41 @@ final class EvolutionRoundsClient implements RoundsSource
             'User-Agent' => 'roulette-engine/collector',
         ]);
 
-        return $this->parser->parseJson($response->body);
+        $rounds = $this->parser->parseJson($response->body);
+
+        $now = time();
+
+        if ($now - $this->lastDiagnosticAt >= 60) {
+            $this->lastDiagnosticAt = $now;
+            $latest = $rounds === [] ? null : $rounds[array_key_last($rounds)];
+
+            $headers = [];
+
+            foreach ([
+                'date', 'age', 'cache-control',
+                'x-cache', 'cf-cache-status',
+                'cf-ray', 'server', 'via'
+            ] as $name) {
+                $headers[$name] = $response->header($name);
+            }
+
+            \RouletteEngine\Support\Logger::log(
+                'info',
+                'Collector HTTP diagnostics',
+                [
+                    'status' => $response->statusCode,
+                    'headers' => $headers,
+                    'body_sha256' => hash('sha256', $response->body),
+                    'round_count' => count($rounds),
+                    'latest_round_id' => $latest?->roundId,
+                    'latest_settled_at' => $latest?->settledAt->format(DATE_ATOM),
+                    'latest_age_seconds' => $latest === null
+                        ? null
+                        : $now - $latest->settledAt->getTimestamp(),
+                ]
+            );
+        }
+
+        return $rounds;
     }
 }
