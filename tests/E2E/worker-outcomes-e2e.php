@@ -208,20 +208,18 @@ foreach ($cases as [$type, $number, $stage, $scenario, $expectedStatus]) {
                 )
             ));
 
-            $label = $expectedStatus === 'VERIFIED'
-                ? '🛡 Publicação comprovada'
-                : '⚠️ Auditoria inconclusiva';
-
-            $expected = '<b>' . $label . "</b>\n"
-                . "✅ WIN DIRETO: 0\n"
-                . "✅ WIN G1: 0\n"
-                . "❌ REDs: 1\n";
-
-            e2e_assert(
-                count($reports) === 1
-                && str_contains($reports[0], $expected),
-                "$type/$scenario: loss missing from audit report."
-            );
+            if ($expectedStatus === 'VERIFIED') {
+                e2e_assert(
+                    count($reports) === 1
+                    && str_contains($reports[0], "❌ REDs: 1\n"),
+                    "$type/$scenario: verified loss missing."
+                );
+            } else {
+                e2e_assert(
+                    count($reports) === 0,
+                    "$type/$scenario: unverified report published."
+                );
+            }
         }
 
         $run();

@@ -722,6 +722,22 @@ while ($running) {
                         $publishCycleMessage('red:' . $roundKey . ':' . $modeId, 'cycle_red',
                             $telegramFormatter->corvoRed($eventRound->number, $eventRound->columnNo), 'red');
                     } elseif ($event['type'] === 'cycle_report') {
+                        $verifiedRed = false;
+
+                        foreach ($transition['events'] as $candidate) {
+                            if (($candidate['type'] ?? null) === 'red'
+                                && ($candidate['mode_id'] ?? null) === 'modo_duplo'
+                                && ($candidate['public_audit']['status'] ?? null) === 'VERIFIED'
+                                && ($candidate['round'] ?? $round)->roundId === $roundKey) {
+                                $verifiedRed = true;
+                                break;
+                            }
+                        }
+
+                        if (!$verifiedRed) {
+                            continue;
+                        }
+
                         $eventDate = ($eventRound->settledAt)
                             ->setTimezone(new DateTimeZone('America/Sao_Paulo'))->format('Y-m-d');
                         $period = (new DailyReportCalendar())->period($eventDate);
@@ -813,8 +829,22 @@ while ($running) {
         }
         continue;
     }
-    for ($second = 0; $second < $retryDelaySeconds && $running; $second++) {
-        sleep(1);
+    // Healthy cycles use a fixed start-to-start interval.
+    // Failed cycles preserve the full exponential backoff.
+    $waitNanoseconds = $retryDelaySeconds * 1000000000;
+
+    if ($cycleHealthy) {
+        $waitNanoseconds = max(
+            0,
+            $waitNanoseconds - (hrtime(true) - $cycleStartedAt)
+        );
+    }
+
+    $deadline = hrtime(true) + $waitNanoseconds;
+
+    while ($running && hrtime(true) < $deadline) {
+        $remaining = max(0, $deadline - hrtime(true));
+        usleep((int) min(250000, ceil($remaining / 1000)));
     }
 }
 
