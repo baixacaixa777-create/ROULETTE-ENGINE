@@ -6,6 +6,8 @@ $files = [
     'Support/Logger.php',
     'Support/DailyReportCalendar.php',
     'Roulette/Statistics/DailyCycleSummary.php',
+    'Roulette/Statistics/PublicDeliveryAudit.php',
+    'Roulette/Statistics/PublicDeliverySummary.php',
     'Http/Response.php',
     'Http/HealthController.php',
     'Http/AdminDashboardController.php',

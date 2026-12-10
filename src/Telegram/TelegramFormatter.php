@@ -33,7 +33,7 @@ final class TelegramFormatter
             '✅ <b>WIN DIRETO</b>',
             '🎲 Número: <b>' . $number . '</b>' . "\n" .
             '📊 Coluna: <b>' . self::columnLabel($column) . '</b>' . "\n\n" .
-            '🏆 WINs acumulados: <b>' . $totalWins . '</b>',
+            '🏆 Acertos teóricos auditados no dia: <b>' . $totalWins . '</b>',
             self::SIMULATION_FOOTER
         );
     }
@@ -44,7 +44,7 @@ final class TelegramFormatter
             '✅ <b>WIN G1</b>',
             '🎲 Número: <b>' . $number . '</b>' . "\n" .
             '📊 Coluna: <b>' . self::columnLabel($column) . '</b>' . "\n\n" .
-            '🏆 WINs acumulados: <b>' . $totalWins . '</b>' . "\n" .
+            '🏆 Acertos teóricos auditados no dia: <b>' . $totalWins . '</b>' . "\n" .
             '📊 Resultado do ciclo: <b>0 unidades</b>',
             self::SIMULATION_FOOTER
         );
@@ -195,6 +195,57 @@ final class TelegramFormatter
             '<b>Período:</b> ' . self::escape($period) . "\n" .
             'Tentativas: ' . (int) ($metrics['trials'] ?? 0) . ' · acertos: ' . (int) ($metrics['hits'] ?? 0) .
             ' · perdas: ' . (int) ($metrics['losses'] ?? 0),
+            self::SIMULATION_FOOTER
+        );
+    }
+
+
+    public function publicDeliveryReport(
+        string $date,
+        array $summary,
+        bool $daily = true
+    ): string {
+        if (($summary['audit_version'] ?? null) !== 1) {
+            throw new \InvalidArgumentException(
+                'Public report requires audited statistics.'
+            );
+        }
+
+        $body = '<b>Data:</b> ' . self::escape($date) . "\n";
+
+        $labels = [
+            'VERIFIED' => '🛡 Publicação comprovada',
+            'UNVERIFIED' => '⚪ Publicação não comprovada',
+            'INCONCLUSIVE' => '⚠️ Auditoria inconclusiva',
+        ];
+
+        foreach ($labels as $status => $label) {
+            $counts = $summary['groups'][$status] ?? null;
+
+            if (!is_array($counts)) {
+                throw new \InvalidArgumentException(
+                    'Missing public audit group.'
+                );
+            }
+
+            $body .= "\n<b>" . $label . "</b>\n"
+                . '✅ WIN DIRETO: ' . (int) $counts['wins_direct'] . "\n"
+                . '✅ WIN G1: ' . (int) $counts['wins_g1'] . "\n"
+                . '❌ REDs: ' . (int) $counts['losses'] . "\n"
+                . 'Primeiras rodadas sem acerto: '
+                . (int) $counts['first_misses'] . "\n"
+                . 'Interrupções: ' . (int) $counts['resets'] . "\n";
+        }
+
+        $body .= "\nAvaliações teóricas, não lucros reais."
+            . "\nAs primeiras rodadas podem integrar ciclos G1 ou RED."
+            . "\nA confirmação se refere à publicação prévia, não à entrega da mensagem de resultado. Publicação comprovada não garante vantagem estatística.";
+
+        return $this->frame(
+            $daily
+                ? '🗓️ <b>RELATÓRIO DIÁRIO</b>'
+                : '📋 <b>RELATÓRIO DE AUDITORIA</b>',
+            $body,
             self::SIMULATION_FOOTER
         );
     }

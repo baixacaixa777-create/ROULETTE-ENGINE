@@ -1047,8 +1047,8 @@ $test('operational Telegram templates use the requested CORVO messages', static 
             assertTrue(!str_contains(strtolower($message), strtolower($private)), 'Public cards must not expose ' . $private . '.');
         }
     }
-    assertSameValue(1, substr_count($direct, 'WINs acumulados'), 'Direct win has only one public win counter.');
-    assertSameValue(1, substr_count($g1, 'WINs acumulados'), 'G1 has the same single public win counter.');
+    assertSameValue(1, substr_count($direct, 'Acertos teóricos auditados no dia'), 'Direct win has only one public win counter.');
+    assertSameValue(1, substr_count($g1, 'Acertos teóricos auditados no dia'), 'G1 has the same single public win counter.');
     assertSameValue(1, substr_count($report, 'WINs acumulados'), 'Report has one public win counter.');
     assertTrue(!str_contains($g1, 'Aguardar 2 rodadas'), 'G1 template must not promise a removed cooldown.');
     assertTrue(str_contains($formatter->corvoAnalyzing(31), 'O CORVO ESTÁ ANALISANDO'), 'Analysis-wait message keeps the CORVO identity.');
@@ -1833,6 +1833,308 @@ $test('Supabase simulation repository stores complete virtual runs and reads sum
     assertSameValue(-1, $body[0]['records'][0]['net_units'], 'Audit trail must retain losses.');
     assertSameValue('sim-test', $rows[0]['simulation_id'], 'Performance summaries should be queryable.');
     assertTrue(!isset($transport->calls[0]['headers']['Authorization']), 'Opaque secret keys must not be sent as Bearer tokens.');
+});
+
+
+$test('V314 delivery audit verifies timely publication', static function (): void {
+    $audit = \RouletteEngine\Roulette\Statistics\PublicDeliveryAudit::class;
+
+    $base = new DateTimeImmutable('2026-12-10T15:00:00Z');
+    $start = new DateTimeImmutable('2026-12-10T15:00:30Z');
+    $end = new DateTimeImmutable('2026-12-10T15:01:00Z');
+
+    $receipt = [
+        'status' => 'SENT',
+        'message_id' => 1001,
+        'acknowledged_at' => '2026-12-10T15:00:10.000000Z',
+    ];
+
+    $result = $audit::classify(
+        'direct', $receipt, $start,
+        null, null, $base, $end
+    );
+
+    assertSameValue(
+        'VERIFIED', $result['status'],
+        'Timely publication must be verified.'
+    );
+
+    $result = $audit::classify(
+        'direct', null, $start,
+        null, null, $base, $end
+    );
+
+    assertSameValue(
+        'UNVERIFIED', $result['status'],
+        'Missing receipt must never count as verified.'
+    );
+
+    $receipt['acknowledged_at'] = '2026-12-10T15:00:30.000000Z';
+
+    $result = $audit::classify(
+        'direct', $receipt, $start,
+        null, null, $base, $end
+    );
+
+    assertSameValue(
+        'INCONCLUSIVE', $result['status'],
+        'Late publication must not be verified.'
+    );
+});
+
+$test('V314 delivery audit rejects cancelled and unknown deliveries', static function (): void {
+    $audit = \RouletteEngine\Roulette\Statistics\PublicDeliveryAudit::class;
+
+    foreach (['CANCELLED', 'UNKNOWN', 'FAILED'] as $status) {
+        $result = $audit::classify(
+            'direct',
+            [
+                'status' => $status,
+                'message_id' => null,
+                'acknowledged_at' => null,
+            ],
+            new DateTimeImmutable('2026-12-10T15:00:30Z')
+        );
+
+        assertSameValue(
+            'UNVERIFIED', $result['status'],
+            'Unconfirmed delivery cannot be verified.'
+        );
+    }
+});
+
+$test('V314 delivery audit treats wins and losses consistently', static function (): void {
+    $audit = \RouletteEngine\Roulette\Statistics\PublicDeliveryAudit::class;
+
+    $base = new DateTimeImmutable('2026-12-10T15:00:00Z');
+    $start = new DateTimeImmutable('2026-12-10T15:00:30Z');
+    $end = new DateTimeImmutable('2026-12-10T15:01:00Z');
+    $retryStart = new DateTimeImmutable('2026-12-10T15:01:30Z');
+
+    $projection = [
+        'status' => 'SENT',
+        'message_id' => 1001,
+        'acknowledged_at' => '2026-12-10T15:00:10.000000Z',
+    ];
+
+    $retry = [
+        'status' => 'SENT',
+        'message_id' => 1002,
+        'acknowledged_at' => '2026-12-10T15:01:10.000000Z',
+    ];
+
+    foreach (['g1', 'red'] as $type) {
+        $result = $audit::classify(
+            $type, $projection, $start,
+            $retry, $retryStart, $base, $end
+        );
+
+        assertSameValue(
+            'VERIFIED', $result['status'],
+            'Same verification rules for hits and losses.'
+        );
+
+        $result = $audit::classify(
+            $type, $projection, $start,
+            null, $retryStart, $base, $end
+        );
+
+        assertSameValue(
+            'INCONCLUSIVE', $result['status'],
+            'Missing intermediate receipt must be identified.'
+        );
+    }
+
+    $retry['acknowledged_at'] = '2026-12-10T15:00:50.000000Z';
+
+    $result = $audit::classify(
+        'red', $projection, $start,
+        $retry, $retryStart, $base, $end
+    );
+
+    assertSameValue(
+        'INCONCLUSIVE', $result['status'],
+        'Intermediate publication cannot precede first settlement.'
+    );
+});
+
+$test('V314 delivery audit summary preserves all loss categories', static function (): void {
+    $checkpoints = [];
+
+    $fixtures = [
+        ['direct', 'VERIFIED'],
+        ['g1', 'VERIFIED'],
+        ['red', 'VERIFIED'],
+        ['red', 'UNVERIFIED'],
+        ['red', 'INCONCLUSIVE'],
+        ['direct', 'UNVERIFIED'],
+    ];
+
+    foreach ($fixtures as $index => [$type, $status]) {
+        $checkpoints[] = [
+            'last_processed_round_id' => 'audit-' . $index,
+            'last_settled_at' => sprintf(
+                '2026-12-10T15:%02d:00Z', $index
+            ),
+            'pending' => null,
+            'last_events' => [[
+                'type' => $type,
+                'mode_id' => 'modo_duplo',
+                'public_audit' => [
+                    'version' => 1,
+                    'status' => $status,
+                ],
+            ]],
+        ];
+    }
+
+    $summary = (
+        new \RouletteEngine\Roulette\Statistics\PublicDeliverySummary()
+    )->summarize('2026-12-10', $checkpoints);
+
+    assertSameValue(3, $summary['resolved'], 'Verified total.');
+    assertSameValue(1, $summary['counts']['wins_direct'], 'Direct.');
+    assertSameValue(1, $summary['counts']['wins_g1'], 'G1.');
+    assertSameValue(1, $summary['counts']['losses'], 'Verified loss.');
+
+    assertSameValue(
+        1, $summary['groups']['UNVERIFIED']['losses'],
+        'Unverified losses must be preserved.'
+    );
+
+    assertSameValue(
+        1, $summary['groups']['INCONCLUSIVE']['losses'],
+        'Inconclusive losses must be preserved.'
+    );
+});
+
+
+$test('V314 ledger receipt persistence and idempotency', static function (): void {
+    $key = 'cycle:projection:audit-round';
+
+    $id = hash(
+        'sha256',
+        'delivery-outcome:v1:' . json_encode(
+            ['configured-table', $key],
+            JSON_THROW_ON_ERROR
+        )
+    );
+
+    $receipt = [
+        'status' => 'SENT',
+        'message_id' => 1001,
+        'acknowledged_at' => '2026-12-10T15:00:10.000000Z',
+    ];
+
+    $stored = json_encode([[
+        'metrics' => [
+            'evaluation_type' => 'delivery_outcome',
+            'event_key' => $key,
+            'receipt' => $receipt,
+        ],
+    ]], JSON_THROW_ON_ERROR);
+
+    $transport = new QueueTransport([
+        new HttpResponse(201, json_encode([
+            ['simulation_id' => $id],
+        ], JSON_THROW_ON_ERROR)),
+        new HttpResponse(200, $stored),
+        new HttpResponse(201, '[]'),
+        new HttpResponse(200, $stored),
+        new HttpResponse(201, '[]'),
+        new HttpResponse(200, $stored),
+        new HttpResponse(200, '[]'),
+    ]);
+
+    $ledger = new SupabaseDeliveryLedger(
+        new RetryingHttpClient($transport, 1, 0),
+        'https://project.supabase.co',
+        'sb_secret_test_key',
+        'configured-table'
+    );
+
+    $ledger->recordOutcome($key, $receipt);
+
+    assertSameValue(
+        $receipt, $ledger->outcome($key),
+        'Receipt must be recoverable.'
+    );
+
+    $ledger->recordOutcome($key, $receipt);
+
+    $conflicting = $receipt;
+    $conflicting['message_id'] = 9999;
+
+    assertThrows(
+        RuntimeException::class,
+        static fn () => $ledger->recordOutcome($key, $conflicting),
+        'Conflicting receipt must be rejected.'
+    );
+
+    assertSameValue(
+        null, $ledger->outcome('missing-event'),
+        'Missing receipt must remain unconfirmed.'
+    );
+
+    $body = json_decode(
+        $transport->calls[0]['body'],
+        true, 32, JSON_THROW_ON_ERROR
+    );
+
+    assertSameValue(
+        $id, $body[0]['simulation_id'],
+        'Receipt identity must be deterministic.'
+    );
+
+    assertSameValue(
+        'delivery_outcome',
+        $body[0]['metrics']['evaluation_type'],
+        'Receipt must remain separate from claim.'
+    );
+});
+
+$test('V314 ledger rejects invalid delivery confirmations', static function (): void {
+    $transport = new QueueTransport([]);
+
+    $ledger = new SupabaseDeliveryLedger(
+        new RetryingHttpClient($transport, 1, 0),
+        'https://project.supabase.co',
+        'sb_secret_test_key',
+        'configured-table'
+    );
+
+    $invalid = [
+        [
+            'status' => 'SENT',
+            'message_id' => null,
+            'acknowledged_at' => null,
+        ],
+        [
+            'status' => 'SENT',
+            'message_id' => 1001,
+            'acknowledged_at' => 'invalid-date',
+        ],
+        [
+            'status' => 'UNKNOWN',
+            'message_id' => 1001,
+            'acknowledged_at' => null,
+        ],
+    ];
+
+    foreach ($invalid as $receipt) {
+        assertThrows(
+            InvalidArgumentException::class,
+            static fn () => $ledger->recordOutcome(
+                'invalid-receipt', $receipt
+            ),
+            'Invalid receipt must not be persisted.'
+        );
+    }
+
+    assertSameValue(
+        0, count($transport->calls),
+        'Invalid receipts must not reach Supabase.'
+    );
 });
 
 $test('Supabase delivery ledger claims once and keeps the event key durable', static function (): void {

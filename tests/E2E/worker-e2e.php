@@ -58,6 +58,7 @@ function e2e_run_worker(string $root, string $dir, string $now, string $api, str
         'TELEGRAM_CHAT_ID' => 'e2e-chat',
         'RENDER_GIT_COMMIT' => '',
         'COLLECTOR_INTERVAL_SECONDS' => '1',
+        'COLLECTOR_STALE_AFTER_SECONDS' => '180',
         'TELEGRAM_MIN_INTERVAL_SECONDS' => '1',
     ]);
     file_put_contents($dir . DIRECTORY_SEPARATOR . 'clock.txt', $now);
@@ -149,17 +150,110 @@ if (PHP_SAPI === 'cli' && isset($_SERVER['SCRIPT_FILENAME']) && realpath($_SERVE
         $dailyDeliveries = e2e_daily_report_deliveries($dir . '/telegram-outbox.jsonl', '2026-12-07');
         e2e_assert(count($dailyDeliveries) === 1, 'Expected one simulated daily report delivery; got ' . count($dailyDeliveries) . '; report=' . json_encode($report) . '; worker output=' . ($GLOBALS['lastWorkerOutput'] ?? ''));
         $dailyText = (string) ($dailyDeliveries[0]['body']['text'] ?? '');
-        e2e_assert(str_contains($dailyText, '✅ WIN DIRETO: ' . (int) ($report['counts']['wins_direct'] ?? 0))
-            && str_contains($dailyText, '✅ WIN G1: ' . (int) ($report['counts']['wins_g1'] ?? 0))
-            && str_contains($dailyText, '❌ REDs: ' . (int) ($report['counts']['losses'] ?? 0))
-            && str_contains($dailyText, '📋 Ciclos resolvidos: 12'),
-            'Daily report does not contain the persisted cycle statistics: ' . $dailyText);
+        // Internal statistics remain unchanged.
+        e2e_assert(
+            (int) ($report['counts']['wins_direct'] ?? 0) === 12,
+            'Internal direct results must be preserved.'
+        );
+
+        // Legacy results have no confirmed publication receipt.
+        $expectedGroups = [
+            '🛡 Publicação comprovada' => 0,
+            '⚪ Publicação não comprovada' => 12,
+            '⚠️ Auditoria inconclusiva' => 0,
+        ];
+
+        foreach ($expectedGroups as $label => $wins) {
+            $expected = '<b>' . $label . "</b>\n"
+                . '✅ WIN DIRETO: ' . $wins . "\n"
+                . "✅ WIN G1: 0\n"
+                . "❌ REDs: 0\n"
+                . "Primeiras rodadas sem acerto: 0\n"
+                . "Interrupções: 0\n";
+
+            e2e_assert(
+                substr_count($dailyText, $expected) === 1,
+                'Incorrect public audit group: ' . $label
+                    . '; report=' . $dailyText
+            );
+        }
+
+        e2e_assert(
+            str_contains(
+                $dailyText,
+                'Avaliações teóricas, não lucros reais.'
+            ),
+            'Public report must identify theoretical results.'
+        );
+
+        fwrite(STDOUT,
+            "PASS: audited daily report preserves legacy results without claiming confirmed publication.\n"
+        );
+
         e2e_assert($report['delivery_state'] === 'SENT', 'Daily report delivery state must be SENT after Telegram confirms it.');
 
         e2e_run_worker(dirname(__DIR__, 2), $dir, '2026-12-08T00:01:00-03:00', $api, $telegram);
         $afterRestart = json_decode((string) file_get_contents($dir . '/supabase-state.json'), true, flags: JSON_THROW_ON_ERROR);
         e2e_assert(count($afterRestart['daily_cycle_reports']) === 1, 'Restart duplicated the durable daily report.');
         e2e_assert(count(e2e_daily_report_deliveries($dir . '/telegram-outbox.jsonl', '2026-12-07')) === 1, 'Restart duplicated Telegram daily report delivery.');
+
+
+        // A successful but stale source must not activate backoff.
+        $staleNow = '2026-12-08T00:05:00-03:00';
+        $previousClock = file_get_contents($dir . '/clock.json');
+        $previousOutbox = file_get_contents(
+            $dir . '/telegram-outbox.jsonl'
+        );
+
+        file_put_contents(
+            $dir . '/clock.json',
+            json_encode(['now' => $staleNow], JSON_THROW_ON_ERROR)
+        );
+
+        e2e_run_worker(
+            dirname(__DIR__, 2), $dir,
+            $staleNow, $api, $telegram, 3
+        );
+
+        $diagnostics = [];
+
+        foreach (explode("\n", $GLOBALS['lastWorkerOutput']) as $line) {
+            $entry = json_decode($line, true);
+
+            if (($entry['message'] ?? null)
+                === 'Collector scheduling diagnostics') {
+                $diagnostics[] = $entry['context'];
+            }
+        }
+
+        e2e_assert(
+            count($diagnostics) === 3,
+            'Expected three stale scheduling diagnostics.'
+        );
+
+        foreach ($diagnostics as $diagnostic) {
+            e2e_assert(
+                $diagnostic['cycle_healthy'] === true
+                && $diagnostic['research_ready'] === false
+                && $diagnostic['next_delay_seconds'] === 1
+                && $diagnostic['backoff_active'] === false,
+                'Stale source must keep polling without live analysis.'
+            );
+        }
+
+        e2e_assert(
+            file_get_contents($dir . '/telegram-outbox.jsonl')
+                === $previousOutbox,
+            'Stale source generated unexpected publications.'
+        );
+
+        file_put_contents(
+            $dir . '/clock.json', $previousClock
+        );
+
+        fwrite(STDOUT,
+            "PASS: stale source keeps normal polling without public projections.\n"
+        );
 
         // Silent Auto Recovery: two failed cycles.
         $offline = $afterRestart;

@@ -52,7 +52,7 @@ final class TelegramEventPublisher
         string $html,
         array $keyboard,
         ?callable $isCurrent = null,
-    ): void {
+    ): array {
         $visual = self::EVENTS[$event] ?? null;
         if ($visual === null) {
             throw new \InvalidArgumentException('Telegram visual event is invalid.');
@@ -61,7 +61,11 @@ final class TelegramEventPublisher
         if ($visual['sticker'] !== null) {
             $this->waitForMessageSlot();
             if (!$this->isCurrent($isCurrent)) {
-                return;
+                return [
+                    'status' => 'CANCELLED',
+                    'message_id' => null,
+                    'acknowledged_at' => null,
+                ];
             }
             $this->recordMessageAttempt();
             try {
@@ -76,7 +80,11 @@ final class TelegramEventPublisher
         $this->waitForMessageSlot();
         if (!$this->isCurrent($isCurrent)) {
             $this->removeSticker($stickerId);
-            return;
+            return [
+                'status' => 'CANCELLED',
+                'message_id' => null,
+                'acknowledged_at' => null,
+            ];
         }
 
         $this->recordMessageAttempt();
@@ -86,6 +94,12 @@ final class TelegramEventPublisher
             $this->removeSticker($stickerId);
             throw $exception;
         }
+
+        $acknowledgedAt = $messageId !== null
+            ? (new \DateTimeImmutable(
+                'now', new \DateTimeZone('UTC')
+            ))->format('Y-m-d\TH:i:s.u\Z')
+            : null;
 
         foreach ([$stickerId, $messageId] as $id) {
             if ($id === null) {
@@ -97,6 +111,12 @@ final class TelegramEventPublisher
                 $this->report('reaction', $exception);
             }
         }
+        return [
+            'status' => $messageId !== null
+                ? 'SENT' : 'UNKNOWN',
+            'message_id' => $messageId,
+            'acknowledged_at' => $acknowledgedAt,
+        ];
     }
 
     /** Sends an outage notice as a single photo and a best-effort reaction. */

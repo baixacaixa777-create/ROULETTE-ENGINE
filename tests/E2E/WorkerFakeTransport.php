@@ -97,7 +97,7 @@ final class WorkerFakeTransport implements HttpTransport
                     $match[1]
                 );
             }
-            return $this->postgrest(strtoupper($method), basename($path), $query, $body);
+            return $this->postgrest(strtoupper($method), basename($path), $query, $body, $headers);
         }
         if (str_contains($url, 'api.telegram.org/bote2e-token/')) {
             throw new RuntimeException('E2E Telegram delivery escaped the isolated endpoint.');
@@ -105,7 +105,7 @@ final class WorkerFakeTransport implements HttpTransport
         throw new RuntimeException('E2E fake transport rejected an unexpected URL: ' . $path);
     }
 
-    private function postgrest(string $method, string $table, array $query, ?string $body): HttpResponse
+    private function postgrest(string $method, string $table, array $query, ?string $body, array $headers): HttpResponse
     {
         $state = $this->readJson($this->statePath);
         if ($method === 'GET') {
@@ -160,6 +160,7 @@ final class WorkerFakeTransport implements HttpTransport
         $key = $this->stateKey($table);
         $state[$key] ??= [];
         if ($method === 'POST') {
+            $inserted = [];
             foreach ($items as $item) {
                 $conflict = match ($table) {
                     'roulette_rounds' => 'round_id',
@@ -178,12 +179,14 @@ final class WorkerFakeTransport implements HttpTransport
                 }
                 if ($index === null) {
                     $state[$key][] = $item;
+                    $inserted[] = $item;
                 } elseif (str_contains(strtolower((string) ($headers['Prefer'] ?? '')), 'resolution=merge-duplicates')) {
                     $state[$key][$index] = array_merge($state[$key][$index], $item);
+                    $inserted[] = $state[$key][$index];
                 }
             }
             $this->writeState($state);
-            return $this->json(201, $items);
+            return $this->json(201, $inserted);
         }
         if ($method === 'PATCH') {
             $updated = [];

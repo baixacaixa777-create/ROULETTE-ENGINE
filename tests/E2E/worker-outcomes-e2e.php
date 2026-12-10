@@ -7,7 +7,17 @@ require __DIR__ . '/worker-e2e.php';
 use RouletteEngine\Roulette\Statistics\OperationalCycle;
 use RouletteEngine\Roulette\Domain\RoundParser;
 
-foreach ([['direct', 1, 'awaiting_direct'], ['g1', 1, 'awaiting_g1'], ['red', 3, 'awaiting_g1']] as [$type, $number, $stage]) {
+$cases = [
+    ['direct', 1, 'awaiting_direct', 'timely', 'VERIFIED'],
+    ['direct', 1, 'awaiting_direct', 'missing_projection', 'UNVERIFIED'],
+    ['direct', 1, 'awaiting_direct', 'late_projection', 'INCONCLUSIVE'],
+    ['g1', 1, 'awaiting_g1', 'timely', 'VERIFIED'],
+    ['g1', 1, 'awaiting_g1', 'missing_retry', 'INCONCLUSIVE'],
+    ['red', 3, 'awaiting_g1', 'timely', 'VERIFIED'],
+    ['red', 3, 'awaiting_g1', 'missing_retry', 'INCONCLUSIVE'],
+];
+
+foreach ($cases as [$type, $number, $stage, $scenario, $expectedStatus]) {
     $dir = sys_get_temp_dir() . '/corvo-outcome-' . bin2hex(random_bytes(8));
     mkdir($dir, 0700);
     try {
@@ -18,7 +28,9 @@ foreach ([['direct', 1, 'awaiting_direct'], ['g1', 1, 'awaiting_g1'], ['red', 3,
             $fixture[] = ['id' => 'case-round-' . $i, 'data' => [
                 'table' => ['id' => 'e2e-table'], 'status' => 'Resolved',
                 'result' => ['outcome' => ['number' => $i === 12 ? $number : ($i === 11 && $stage === 'awaiting_g1' ? 3 : ($i % 2 + 1))]],
-                'startedAt' => $time, 'settledAt' => $time,
+                'startedAt' => (new DateTimeImmutable($time))
+                    ->modify('-5 seconds')->format(DATE_ATOM),
+                'settledAt' => $time,
             ]];
         }
         $rounds = (new RoundParser('e2e-table'))->parseRecords($fixture);
@@ -45,8 +57,70 @@ foreach ([['direct', 1, 'awaiting_direct'], ['g1', 1, 'awaiting_g1'], ['red', 3,
                 'based_on_settled_at' => $previous->settledAt->format(DATE_ATOM),
                 'decision_acknowledged_at' => $ack, 'state' => $state,
             ]];
+
+        // Synthetic delivery receipts for isolated E2E tests.
+        $seedRuns = [$seed];
+
+        $addReceipt = static function (
+            string $key,
+            DateTimeImmutable $time,
+            int $messageId
+        ) use (&$seedRuns): void {
+            $timestamp = $time->format('Y-m-d\TH:i:s.u\Z');
+
+            $seedRuns[] = [
+                'simulation_id' => hash(
+                    'sha256',
+                    'delivery-outcome:v1:' . json_encode(
+                        ['e2e-table', $key],
+                        JSON_THROW_ON_ERROR
+                    )
+                ),
+                'table_id' => 'e2e-table',
+                'created_at' => $timestamp,
+                'mode' => 'virtual_only',
+                'records' => [],
+                'metrics' => [
+                    'evaluation_type' => 'delivery_outcome',
+                    'event_key' => $key,
+                    'receipt' => [
+                        'status' => 'SENT',
+                        'message_id' => $messageId,
+                        'acknowledged_at' => $timestamp,
+                    ],
+                ],
+            ];
+        };
+
+        $origin = $stage === 'awaiting_g1'
+            ? $rounds[10] : $previous;
+
+        $first = $stage === 'awaiting_g1'
+            ? $previous : $current;
+
+        if ($scenario !== 'missing_projection') {
+            $projectionAck = $scenario === 'late_projection'
+                ? $first->startedAt
+                : $origin->settledAt->modify('+1 second');
+
+            $addReceipt(
+                'cycle:projection:' . $origin->roundId,
+                $projectionAck,
+                8001
+            );
+        }
+
+        if ($stage === 'awaiting_g1'
+            && $scenario !== 'missing_retry') {
+            $addReceipt(
+                'cycle:g1-pending:' . $previous->roundId . ':modo_duplo',
+                $previous->settledAt->modify('+1 second'),
+                8002
+            );
+        }
+
         file_put_contents($dir . '/supabase-state.json', json_encode([
-            'api_calls' => 0, 'rounds' => [], 'runs' => [$seed], 'cycle_state' => null,
+            'api_calls' => 0, 'rounds' => [], 'runs' => $seedRuns, 'cycle_state' => null,
             'daily_cycle_reports' => [['table_id' => 'e2e-table', 'report_date' => '2026-12-07', 'delivery_state' => 'SENT']],
         ], JSON_THROW_ON_ERROR));
         file_put_contents($dir . '/rounds.json', json_encode($fixture, JSON_THROW_ON_ERROR));
@@ -69,18 +143,92 @@ foreach ([['direct', 1, 'awaiting_direct'], ['g1', 1, 'awaiting_g1'], ['red', 3,
         $messages = $outbox();
         $title = ['direct' => 'WIN DIRETO', 'g1' => 'WIN G1', 'red' => 'RED'][$type];
         $matching = array_values(array_filter($messages, static fn ($s) => str_contains($s, '<b>' . $title . '</b>')));
-        e2e_assert(count($matching) === 1 && str_contains($matching[0], 'Número: <b>' . $number . '</b>'), "$type: missing/incorrect message");
-        if ($type !== 'red') {
-            e2e_assert(str_contains($matching[0], 'WINs acumulados: <b>1</b>'), "$type: incorrect daily count");
+        $recorded = array_values(array_filter(
+            $events,
+            static fn ($e) => $e['type'] === $type
+        ));
+
+        e2e_assert(
+            count($recorded) === 1
+            && ($recorded[0]['public_audit']['status'] ?? null)
+                === $expectedStatus,
+            "$type/$scenario: incorrect audit classification."
+        );
+
+        if ($expectedStatus === 'VERIFIED') {
+            e2e_assert(
+                count($matching) === 1
+                && str_contains(
+                    $matching[0],
+                    'Número: <b>' . $number . '</b>'
+                ),
+                "$type/$scenario: missing verified message."
+            );
+
+            if ($type !== 'red') {
+                e2e_assert(
+                    str_contains(
+                        $matching[0],
+                        'Acertos teóricos auditados no dia: <b>1</b>'
+                    ),
+                    "$type: incorrect audited count."
+                );
+            }
+
+            $outcomeKey = 'cycle:' . $type . ':'
+                . $current->roundId . ':modo_duplo';
+
+            $receipts = array_values(array_filter(
+                $saved['runs'],
+                static fn ($r) =>
+                    ($r['metrics']['evaluation_type'] ?? null)
+                        === 'delivery_outcome'
+                    && ($r['metrics']['event_key'] ?? null)
+                        === $outcomeKey
+            ));
+
+            e2e_assert(
+                count($receipts) === 1
+                && ($receipts[0]['metrics']['receipt']['status'] ?? null)
+                    === 'SENT',
+                "$type: missing outcome delivery receipt."
+            );
         } else {
-            $reports = array_values(array_filter($messages, static fn ($s) => str_contains($s, '<b>RELATÓRIO APÓS RED</b>')));
-            e2e_assert(count($reports) === 1 && str_contains($reports[0], 'REDs acumulados no dia: <b>1</b>') && str_contains($reports[0], 'Total de ciclos resolvidos: <b>1</b>'), 'red: missing/incorrect report');
+            e2e_assert(
+                count($matching) === 0,
+                "$type/$scenario: unsupported result was published."
+            );
         }
+
+        if ($type === 'red') {
+            $reports = array_values(array_filter(
+                $messages,
+                static fn ($s) => str_contains(
+                    $s, '<b>RELATÓRIO DE AUDITORIA</b>'
+                )
+            ));
+
+            $label = $expectedStatus === 'VERIFIED'
+                ? '🛡 Publicação comprovada'
+                : '⚠️ Auditoria inconclusiva';
+
+            $expected = '<b>' . $label . "</b>\n"
+                . "✅ WIN DIRETO: 0\n"
+                . "✅ WIN G1: 0\n"
+                . "❌ REDs: 1\n";
+
+            e2e_assert(
+                count($reports) === 1
+                && str_contains($reports[0], $expected),
+                "$type/$scenario: loss missing from audit report."
+            );
+        }
+
         $run();
         $after = $read();
         e2e_assert(array_values(array_filter($after['runs'], static fn ($r) => ($r['metrics']['evaluation_type'] ?? null) === 'corvo_operational_cycle')) === array_values(array_filter($saved['runs'], static fn ($r) => ($r['metrics']['evaluation_type'] ?? null) === 'corvo_operational_cycle'))
             && array_values(array_filter($outbox(), static fn ($s) => !str_contains($s, '<b>O CORVO ESTÁ DE OLHO!</b>'))) === array_values(array_filter($messages, static fn ($s) => !str_contains($s, '<b>O CORVO ESTÁ DE OLHO!</b>'))), "$type: restart duplicated or changed records/messages");
-        echo "PASS: $type - checkpoint, message, daily count, restart.\n";
+        echo "PASS: $type/$scenario - $expectedStatus, checkpoint, publication, restart.\n";
     } finally {
         foreach (glob($dir . '/*') ?: [] as $file) if (is_file($file)) unlink($file);
         rmdir($dir);

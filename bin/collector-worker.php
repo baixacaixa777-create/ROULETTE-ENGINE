@@ -228,25 +228,86 @@ $publishCycleMessage = static function (
     &$telegramFormatter,
     &$telegramEventPublisher,
     $telegramErrorContext
-): void {
+): ?array {
     if ($telegram === null || $telegramFormatter === null) {
-        return;
+        return null;
     }
+
+    $key = 'cycle:' . $eventKey;
+
     try {
-        if ($deliveryLedger->claim(
-            'cycle:' . $eventKey,
+        if (!$deliveryLedger->claim(
+            $key,
             $eventType,
             ['table_id' => getenv('ROULETTE_TABLE_ID') ?: '']
         )) {
-            if ($visualEvent !== null && $telegramEventPublisher !== null) {
-                $telegramEventPublisher->publish($visualEvent, $html, $telegramFormatter->inlineKeyboard(), $isCurrent);
-            } else {
-                $telegram->publishHtml($html, $telegramFormatter->inlineKeyboard());
+            return null;
+        }
+    } catch (Throwable $exception) {
+        Logger::log('error',
+            'Operational delivery claim failed',
+            $telegramErrorContext($exception));
+        return null;
+    }
+
+    $receipt = [
+        'status' => 'UNKNOWN',
+        'message_id' => null,
+        'acknowledged_at' => null,
+    ];
+
+    try {
+        if ($visualEvent !== null
+            && $telegramEventPublisher !== null) {
+            $receipt = $telegramEventPublisher->publish(
+                $visualEvent,
+                $html,
+                $telegramFormatter->inlineKeyboard(),
+                $isCurrent
+            );
+        } else {
+            $messageId = $telegram->publishHtml(
+                $html,
+                $telegramFormatter->inlineKeyboard()
+            );
+
+            if (is_int($messageId) && $messageId > 0) {
+                $receipt = [
+                    'status' => 'SENT',
+                    'message_id' => $messageId,
+                    'acknowledged_at' => (
+                        new DateTimeImmutable(
+                            'now', new DateTimeZone('UTC')
+                        )
+                    )->format('Y-m-d\TH:i:s.u\Z'),
+                ];
             }
         }
     } catch (Throwable $exception) {
-        Logger::log('error', 'Operational cycle Telegram message failed', $telegramErrorContext($exception));
+        Logger::log('error',
+            'Operational cycle Telegram message failed',
+            $telegramErrorContext($exception));
     }
+
+    try {
+        $deliveryLedger->recordOutcome($key, $receipt);
+    } catch (Throwable $exception) {
+        Logger::log('error',
+            'Operational delivery receipt persistence failed',
+            $telegramErrorContext($exception));
+        return null;
+    }
+
+    Logger::log('info',
+        'Operational delivery outcome recorded', [
+            'event_key' => $key,
+            'event_type' => $eventType,
+            'status' => $receipt['status'],
+            'message_id' => $receipt['message_id'],
+            'acknowledged_at' => $receipt['acknowledged_at'],
+        ]);
+
+    return $receipt;
 };
 
 $sourceStillCurrent = static function (Round $base) use ($source, $config, $clock): bool {
@@ -283,7 +344,9 @@ if ($deploymentId === '' || preg_match('/\A[a-fA-F0-9]{7,64}\z/', $deploymentId)
 
 $retryDelaySeconds = $pollIntervalSeconds;
 while ($running) {
+    $cycleStartedAt = hrtime(true);
     $cycleHealthy = false;
+    $researchReady = false;
     try {
         // Daily close is deliberately before source collection: roleta API downtime
         // must not prevent yesterday's durable operational checkpoints being closed.
@@ -313,12 +376,33 @@ while ($running) {
             try {
                 foreach ($dailyReportRepository->reportsNeedingDelivery() as $dailyReport) {
                     $date = $dailyReport['date'];
+                    $publicPeriod = $calendar->period($date);
+
+                    $publicSummary = (new \RouletteEngine\Roulette\Statistics\PublicDeliverySummary())->summarize(
+                        $date,
+                        $cycleStateRepository->checkpoints(
+                            $publicPeriod['start']->format(DATE_ATOM),
+                            $publicPeriod['end']->format(DATE_ATOM)
+                        )
+                    );
+
                     if (!$dailyReportRepository->claim($date)) {
                         continue;
                     }
                     $state = DeliveryState::transition(DeliveryState::PENDING, DeliveryState::SENDING);
                     try {
-                        $telegram->publishHtml($telegramFormatter->dailyReport($date, $dailyReport['summary']));
+                        $dailyMessageId = $telegram->publishHtml(
+                            $telegramFormatter->publicDeliveryReport(
+                                $date, $publicSummary
+                            )
+                        );
+
+                        if (!is_int($dailyMessageId)
+                            || $dailyMessageId < 1) {
+                            throw new RuntimeException(
+                                'Daily report delivery was not confirmed.'
+                            );
+                        }
                         if ($e2eMode) {
                             $outbox = getenv('COLLECTOR_E2E_DIR') . DIRECTORY_SEPARATOR . 'telegram-outbox.jsonl';
                             $deliveries = is_file($outbox) ? file($outbox, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) : [];
@@ -472,13 +556,120 @@ while ($running) {
                 $transition = \RouletteEngine\Collector\RecoveryIntegrity::recordInconclusive(
                     $operationalCycle->advance($cycleState, $round, $selection, $gapDetected)
                 );
+
+                // Audit delivery independently of internal evaluation.
+                $auditPending = $cycleState['pending'] ?? null;
+                $auditBaseId = $auditPending['based_on_round_id'] ?? null;
+                $auditStage = $auditPending['modes']['modo_duplo']['stage'] ?? null;
+                $auditPrevious = $history[$index - 1] ?? null;
+
+                $auditPreviousValid = $auditPrevious instanceof Round
+                    && $auditPrevious->roundId ===
+                        ($cycleState['last_processed_round_id'] ?? null);
+
+                foreach ($transition['events'] as $auditIndex => $auditEvent) {
+                    $auditType = $auditEvent['type'];
+
+                    if (!in_array($auditType, [
+                        'direct', 'g1_pending', 'g1', 'red',
+                        'gap_reset', 'unverified_reset',
+                    ], true)) {
+                        continue;
+                    }
+
+                    if (($auditEvent['mode_id'] ?? 'modo_duplo') !== 'modo_duplo') {
+                        continue;
+                    }
+
+                    $auditIsRetry = $auditStage === 'awaiting_g1';
+
+                    $auditBase = $auditIsRetry
+                        ? ($history[$index - 2] ?? null)
+                        : $auditPrevious;
+
+                    $auditFirst = $auditIsRetry
+                        ? $auditPrevious : $round;
+
+                    if (!$auditPreviousValid
+                        || !$auditBase instanceof Round
+                        || $auditBase->roundId !== $auditBaseId) {
+                        $auditBase = null;
+                        $auditFirst = null;
+                    }
+
+                    $auditProjectionKey = is_string($auditBaseId)
+                        && $auditBaseId !== ''
+                        ? 'cycle:projection:' . $auditBaseId
+                        : null;
+
+                    $auditRetryKey = $auditIsRetry && $auditPreviousValid
+                        ? 'cycle:g1-pending:' .
+                            $auditPrevious->roundId . ':modo_duplo'
+                        : null;
+
+                    try {
+                        $auditProjection = $auditProjectionKey !== null
+                            ? $deliveryLedger->outcome($auditProjectionKey)
+                            : null;
+
+                        $auditRetry = $auditRetryKey !== null
+                            ? $deliveryLedger->outcome($auditRetryKey)
+                            : null;
+
+                        $publicAudit = \RouletteEngine\Roulette\Statistics\PublicDeliveryAudit::classify(
+                            $auditType,
+                            $auditProjection,
+                            $auditFirst?->startedAt,
+                            $auditRetry,
+                            $auditIsRetry ? $round->startedAt : null,
+                            $auditBase?->settledAt,
+                            $auditFirst?->settledAt
+                        );
+                    } catch (Throwable $auditError) {
+                        $publicAudit = [
+                            'status' => 'INCONCLUSIVE',
+                            'reason' => 'delivery_audit_failed',
+                        ];
+
+                        Logger::log('error',
+                            'Public delivery audit failed',
+                            ['round_id' => $round->roundId]
+                            + $telegramErrorContext($auditError));
+                    }
+
+                    $publicAudit += [
+                        'version' => 1,
+                        'projection_key' => $auditProjectionKey,
+                        'retry_key' => $auditRetryKey,
+                        'based_on_round_id' => $auditBaseId,
+                        'first_round_id' => $auditFirst?->roundId,
+                    ];
+
+                    $transition['events'][$auditIndex]['public_audit'] = $publicAudit;
+
+                    foreach ($transition['state']['last_events'] as $storedIndex => $storedEvent) {
+                        if (($storedEvent['type'] ?? null) === $auditType
+                            && ($storedEvent['mode_id'] ?? null)
+                                === ($auditEvent['mode_id'] ?? null)
+                            && ($storedEvent['round_id'] ?? null) === $round->roundId) {
+                            $transition['state']['last_events'][$storedIndex]['public_audit'] = $publicAudit;
+                        }
+                    }
+
+                    Logger::log('info',
+                        'Public delivery audit classified', [
+                            'round_id' => $round->roundId,
+                            'event_type' => $auditType,
+                        ] + $publicAudit);
+                }
+
                 $cycleState = $cycleStateRepository->append($round->roundId, $transition['state'], $round->settledAt);
                 $cursorId = $cycleState['last_processed_round_id'] ?? null;
 
                 $dailyWinsForRound = static function (DateTimeImmutable $settledAt) use ($cycleStateRepository): int {
                     $eventDate = $settledAt->setTimezone(new DateTimeZone('America/Sao_Paulo'))->format('Y-m-d');
                     $period = (new DailyReportCalendar())->period($eventDate);
-                    $summary = (new DailyCycleSummary())->summarize(
+                    $summary = (new \RouletteEngine\Roulette\Statistics\PublicDeliverySummary())->summarize(
                         $eventDate,
                         $cycleStateRepository->checkpoints($period['start']->format(DATE_ATOM), $period['end']->format(DATE_ATOM))
                     );
@@ -502,6 +693,21 @@ while ($running) {
                         || ($modeOutcome && $modeId !== 'modo_duplo')) {
                         continue;
                     }
+
+                    if ($modeOutcome
+                        && ($event['public_audit']['status'] ?? null)
+                            !== 'VERIFIED') {
+                        Logger::log('info',
+                            'Unverified public outcome suppressed', [
+                                'round_id' => $roundKey,
+                                'event_type' => $event['type'],
+                                'audit_status' =>
+                                    $event['public_audit']['status']
+                                    ?? 'UNVERIFIED',
+                            ]);
+                        continue;
+                    }
+
                     if ($event['type'] === 'direct') {
                         $totalWins = $dailyWinsForRound($eventRound->settledAt);
                         $publishCycleMessage('direct:' . $roundKey . ':' . $modeId, 'cycle_direct',
@@ -519,16 +725,22 @@ while ($running) {
                         $eventDate = ($eventRound->settledAt)
                             ->setTimezone(new DateTimeZone('America/Sao_Paulo'))->format('Y-m-d');
                         $period = (new DailyReportCalendar())->period($eventDate);
-                        $dailySummary = (new DailyCycleSummary())->summarize(
+                        $dailySummary = (new \RouletteEngine\Roulette\Statistics\PublicDeliverySummary())->summarize(
                             $eventDate,
-                            $cycleStateRepository->checkpoints($period['start']->format(DATE_ATOM), $period['end']->format(DATE_ATOM))
+                            $cycleStateRepository->checkpoints(
+                                $period['start']->format(DATE_ATOM),
+                                $period['end']->format(DATE_ATOM)
+                            )
                         );
-                        $publishCycleMessage('report:' . $roundKey, 'cycle_report',
-                            $telegramFormatter->corvoCycleReport($cycleState + [
-                                'daily_counts' => $dailySummary['counts'],
-                                'daily_resolved' => $dailySummary['resolved'],
-                                'red_streak_snapshot' => $event['red_streak_snapshot'] ?? 0,
-                            ]), 'cycle_report');
+
+                        $publishCycleMessage(
+                            'report:' . $roundKey,
+                            'cycle_report',
+                            $telegramFormatter->publicDeliveryReport(
+                                $eventDate, $dailySummary, false
+                            ),
+                            'cycle_report'
+                        );
                     } elseif ($event['type'] === 'projection'
                         && array_keys($event['pending']['modes'] ?? []) === ['modo_duplo']
                         && $sourceStillCurrent($eventRound)) {
@@ -553,7 +765,9 @@ while ($running) {
             // stays unchanged, so the next poll can recover a missed checkpoint.
             $lastAdaptiveSourceId = $sourceLatest->roundId;
         }
-        $cycleHealthy = $researchReady;
+        // A successful collection can contain stale data.
+        // Keep polling normally without enabling stale projections.
+        $cycleHealthy = true;
     } catch (Throwable $exception) {
         if ($e2eMode && !$exception instanceof HttpException) {
             throw $exception;
@@ -566,9 +780,27 @@ while ($running) {
         $cycleHealthy = false;
     }
 
+    $previousDelaySeconds = $retryDelaySeconds;
+
     $retryDelaySeconds = $cycleHealthy
         ? $pollIntervalSeconds
         : min(300, max($pollIntervalSeconds, $retryDelaySeconds * 2));
+
+    $cycleDurationMs = (int) round(
+        (hrtime(true) - $cycleStartedAt) / 1000000
+    );
+
+    if (!$researchReady
+        || $previousDelaySeconds !== $retryDelaySeconds
+        || $cycleDurationMs > $pollIntervalSeconds * 1000) {
+        Logger::log('info', 'Collector scheduling diagnostics', [
+            'cycle_healthy' => $cycleHealthy,
+            'research_ready' => $researchReady,
+            'cycle_duration_ms' => $cycleDurationMs,
+            'next_delay_seconds' => $retryDelaySeconds,
+            'backoff_active' => !$cycleHealthy,
+        ]);
+    }
     if ($e2eMode) {
         $stopAfterCycles = filter_var(getenv('COLLECTOR_E2E_STOP_AFTER_CYCLES'), FILTER_VALIDATE_INT);
         $completedCycles = (int) (getenv('COLLECTOR_E2E_COMPLETED_CYCLES') ?: 0) + 1;
