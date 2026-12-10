@@ -29,6 +29,8 @@ final class EvolutionRoundsClient implements RoundsSource
         $response = $this->httpClient->request('GET', $this->endpoint, [
             'Accept' => 'application/json',
             'User-Agent' => 'roulette-engine/collector',
+            'Cache-Control' => 'no-cache, no-store, max-age=0',
+            'Pragma' => 'no-cache',
         ]);
 
         $rounds = $this->parser->parseJson($response->body);
