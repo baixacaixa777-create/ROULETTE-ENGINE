@@ -193,7 +193,11 @@ if (!$telegramIntervalValid) {
 }
 
 $telegramErrorContext = static function (Throwable $exception): array {
-    $context = ['error_type' => get_class($exception)];
+    $context = [
+        'error_type' => get_class($exception),
+        'error_file' => basename($exception->getFile()),
+        'error_line' => $exception->getLine(),
+    ];
     if ($exception instanceof TypeError) {
         $context['error_file'] = basename($exception->getFile());
         $context['error_line'] = $exception->getLine();
